@@ -1,0 +1,315 @@
+"""SoundCloud access through yt-dlp's supported Python interface."""
+
+import re
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+
+import requests
+from yt_dlp import YoutubeDL
+from yt_dlp.extractor.soundcloud import SoundcloudUserIE
+from yt_dlp.networking.exceptions import HTTPError
+from yt_dlp.utils import unified_timestamp
+
+API_V2 = "https://api-v2.soundcloud.com/"
+WEB_CLIENT_ID = "QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k"
+WEB_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Safari/605.1.15"
+)
+
+
+class ProviderError(Exception):
+    pass
+
+
+class QuietLogger:
+    def __init__(self):
+        self.invalid_token = False
+
+    def debug(self, message):
+        pass
+
+    def warning(self, message):
+        if "authorization token is invalid" in message.lower():
+            self.invalid_token = True
+
+    def check_token(self):
+        if self.invalid_token:
+            raise ProviderError("Токен SoundCloud недействителен или истёк.")
+
+    def error(self, message):
+        pass
+
+
+def options(token):
+    logger = QuietLogger()
+    opts = {
+        "quiet": True,
+        "logger": logger,
+        "noplaylist": False,
+        "ignoreerrors": False,
+        "socket_timeout": 25,
+        "retries": 2,
+    }
+    if token:
+        opts.update(username="oauth", password=token)
+    return opts, logger
+
+
+def like_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        date = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return date.astimezone(timezone.utc).isoformat(timespec="microseconds") if date.tzinfo else None
+
+
+class SoundcloudLikes(SoundcloudUserIE):
+    def __init__(self, downloader):
+        super().__init__(downloader)
+        self._HEADERS = {}
+        self.page_metadata = {}
+
+    def _call_api(self, url, *args, **kwargs):
+        response = super()._call_api(url, *args, **kwargs)
+        if isinstance(response, dict) and isinstance(response.get("collection"), list):
+            # yt-dlp drops the like wrapper when it yields the track URL.
+            self.page_metadata = {
+                str(track["id"]): {
+                    "liked_at": like_timestamp(item.get("created_at")),
+                    "released_at": unified_timestamp(track.get("release_date"))
+                    or unified_timestamp(track.get("published_at"))
+                    or unified_timestamp(track.get("created_at")),
+                }
+                for item in response["collection"]
+                if (track := item.get("track")) and "id" in track
+            }
+        return response
+
+    def _entries(self, url, playlist_id):
+        for entry in super()._entries(url, playlist_id):
+            if entry:
+                metadata = self.page_metadata.get(str(entry.get("id")), {})
+                entry["liked_at"] = metadata.get("liked_at")
+                entry["released_at"] = metadata.get("released_at")
+            yield entry
+
+
+def likes(profile_url, token):
+    opts, logger = options(token)
+    with YoutubeDL(opts) as ydl:
+        result = SoundcloudLikes(ydl).extract(profile_url.rstrip("/") + "/likes")
+        for entry in result.get("entries", []):
+            logger.check_token()
+            if entry and "/sets/" in str(entry.get("url", "")):
+                continue
+            if (
+                not entry
+                or not re.fullmatch(r"\d+", str(entry.get("id", "")))
+                or not entry.get("url")
+            ):
+                raise ProviderError(
+                    "Список лайков получен не полностью; проверка пропавших треков отложена."
+                )
+            ident = str(entry["id"])
+            yield {
+                "id": ident,
+                "title": entry.get("title") or "Без названия",
+                "artist": entry.get("artist")
+                or entry.get("uploader")
+                or entry.get("channel")
+                or "Неизвестный исполнитель",
+                "duration": entry.get("duration"),
+                "artwork_source": entry.get("thumbnail"),
+                "liked_at": entry.get("liked_at"),
+                "released_at": entry.get("released_at"),
+                "permalink_url": entry.get("webpage_url")
+                or entry.get("url")
+                or f"https://api.soundcloud.com/tracks/{ident}",
+            }
+        logger.check_token()
+
+
+def download(track, token, audio_dir):
+    opts, logger = options(token)
+    opts.update(
+        noplaylist=True,
+        format="bestaudio/best",
+        outtmpl=str(Path(audio_dir) / (track["id"] + ".%(ext)s")),
+        restrictfilenames=True,
+        overwrites=False,
+        concurrent_fragment_downloads=4,
+    )
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(track["permalink_url"], download=True)
+        logger.check_token()
+        if not info:
+            raise ProviderError("Не удалось скачать трек.")
+        # The path comes from yt-dlp's resolved extension, never a user-supplied title.
+        path = Path(ydl.prepare_filename(info))
+        if not path.is_file() or path.parent.resolve() != Path(audio_dir).resolve():
+            raise ProviderError("Не удалось сохранить аудиофайл.")
+        return path.name, {
+            "title": info.get("title") or track["title"],
+            "artist": info.get("artist")
+            or info.get("uploader")
+            or info.get("channel")
+            or track["artist"],
+            "duration": info.get("duration"),
+            "released_at": info.get("release_timestamp")
+            or track.get("released_at")
+            or info.get("timestamp"),
+            "artwork_source": info.get("thumbnail"),
+            "permalink_url": info.get("webpage_url") or track["permalink_url"],
+        }
+
+
+def probe(track, token):
+    """Probe a previously archived track only after a complete likes enumeration.
+
+    An HTTP 404/410 is definitive. Private content, network failures, throttling,
+    and any extractor ambiguity must not be called unavailable.
+    """
+    opts, logger = options(token)
+    opts.update(noplaylist=True, skip_download=True)
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(track["permalink_url"], download=False)
+            if logger.invalid_token or not info:
+                return "unknown"
+            return "unliked"
+    except Exception as exc:
+        pending, seen = [exc], set()
+        while pending:
+            current = pending.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, HTTPError) and current.status in (404, 410):
+                return "unavailable"
+            pending.extend((getattr(current, "__cause__", None), getattr(current, "cause", None)))
+            info = getattr(current, "exc_info", None)
+            if isinstance(info, tuple) and len(info) > 1:
+                pending.append(info[1])
+        return "unknown"
+
+
+def artwork(url, ident, artwork_dir):
+    if not isinstance(url, str):
+        return None
+    parsed = urlparse(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or not (parsed.hostname == "sndcdn.com" or parsed.hostname.endswith(".sndcdn.com"))
+    ):
+        return None
+
+    # Do not follow redirects to other origins.
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "LostCloud/1.0"})
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+            kind = response.headers.get_content_type()
+            ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(kind)
+            if not ext:
+                return None
+            body = response.read(5 * 1024 * 1024 + 1)
+            if len(body) > 5 * 1024 * 1024:
+                return None
+            name = f"{ident}.{ext}"
+            (Path(artwork_dir) / name).write_bytes(body)
+            return name
+    except Exception:
+        return None
+
+
+def artist_tracks(track_url, token):
+    """Resolve the track's uploader and list their public tracks, newest first."""
+    opts, logger = options(token)
+    with YoutubeDL(opts) as ydl:
+        ie = SoundcloudUserIE(ydl)
+        ie._HEADERS = {}
+        ie.initialize()
+        track = ie._call_api(ie._resolv_url(track_url), 'track', headers=ie._HEADERS)
+        user = track.get('user') or {}
+        ident = str(user.get('id', ''))
+        if not ident.isdigit():
+            raise ProviderError('Не удалось определить исполнителя трека.')
+        user = ie._call_api(ie._API_V2_BASE + 'users/' + ident, ident, headers=ie._HEADERS)
+        url = ie._API_V2_BASE + f'users/{ident}/tracks'
+        query = {'limit': 200, 'linked_partitioning': '1', 'offset': 0}
+        tracks = []
+        while url:
+            page = ie._call_api(url, ident, query=query, headers=ie._HEADERS)
+            for item in page.get('collection') or []:
+                track_id = str(item.get('id', ''))
+                if not track_id.isdigit() or not item.get('permalink_url'):
+                    continue
+                tracks.append({
+                    'id': track_id,
+                    'title': item.get('title') or 'Без названия',
+                    'artist': user.get('username') or 'Неизвестный исполнитель',
+                    'duration': (item.get('duration') or 0) / 1000,
+                    'artwork_url': item.get('artwork_url') or user.get('avatar_url'),
+                    'permalink_url': item['permalink_url'],
+                    'released_at': unified_timestamp(item.get('release_date')) or unified_timestamp(item.get('published_at')) or unified_timestamp(item.get('created_at')),
+                })
+            url = page.get('next_href')
+            query = {}
+        logger.check_token()
+        tracks.sort(key=lambda item: item['released_at'] or 0, reverse=True)
+        return {
+            'id': ident, 'name': user.get('username') or 'Неизвестный исполнитель',
+            'avatar_url': user.get('avatar_url'), 'permalink_url': user.get('permalink_url'),
+        }, tracks
+
+
+def like_track(track_id, token, cookie=None):
+    if not token:
+        raise ProviderError('Для добавления трека в Likes нужен токен SoundCloud в настройках.')
+    headers = {
+        "Authorization": f"OAuth {token}",
+        "Origin": "https://soundcloud.com",
+        "Referer": "https://soundcloud.com/",
+        "User-Agent": WEB_USER_AGENT,
+    }
+    if cookie:
+        headers["Cookie"] = cookie
+    params = {"client_id": WEB_CLIENT_ID, "app_version": "1795781941", "app_locale": "en"}
+    with requests.Session() as session:
+        try:
+            me = session.get(API_V2 + "me", headers=headers, params=params, timeout=25)
+            if me.status_code in (401, 403) and "datadome=" in me.text:
+                raise ProviderError(
+                    "SoundCloud запросил проверку браузера. Обнови страницу SoundCloud "
+                    "в Safari и повтори лайк."
+                )
+            if not me.ok:
+                raise ProviderError("Токен SoundCloud недействителен или истёк.")
+            user_id = str(me.json().get("id") or "")
+            if not user_id.isdigit():
+                raise ProviderError("Не удалось определить пользователя SoundCloud.")
+            response = session.put(
+                f"{API_V2}users/{user_id}/track_likes/{track_id}",
+                headers=headers,
+                params=params,
+                timeout=25,
+            )
+        except requests.RequestException as exc:
+            raise ProviderError("Не удалось связаться с SoundCloud.") from exc
+    if response.status_code in (401, 403) and "datadome" in response.text.lower():
+        raise ProviderError(
+            "SoundCloud запросил проверку браузера. Обнови страницу SoundCloud "
+            "в Safari и повтори лайк."
+        )
+    if not response.ok:
+        raise ProviderError(f"SoundCloud отклонил лайк (HTTP {response.status_code}).")
+    return user_id

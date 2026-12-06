@@ -1,0 +1,139 @@
+.player {
+  grid-column: 1/-1;
+  background: #1d1d1d;
+  border-top: 1px solid #333;
+  padding: 14px 22px;
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(220px, 340px) minmax(150px, 1fr);
+  align-items: center;
+  gap: 22px;
+}
+.now-playing {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+.transport {
+  text-align: center;
+}
+.transport-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.transport-buttons .icon-button {
+  padding: 4px;
+}
+.play-toggle {
+  border-radius: 50%;
+  background: #eee;
+  color: #111;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+}
+.timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.timeline small {
+  font-size: 10px;
+  color: #999;
+  min-width: 24px;
+}
+.timeline input,
+.output input {
+  width: 100%;
+  height: 3px;
+  accent-color: #ff682f;
+  cursor: pointer;
+}
+.output {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  color: #aaa;
+  font-size: 10px;
+}
+.output span {
+  white-space: nowrap;
+  color: #a3b5a5;
+}
+.output input {
+  width: 75px;
+}
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: #000b;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 5;
+}
+.dialog {
+  width: min(100%, 470px);
+  background: #222;
+  border: 1px solid #424242;
+  border-radius: 10px;
+  padding: 25px;
+  box-shadow: 0 20px 80px #0008;
+}
+.dialog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.dialog h2 {
+  font-size: 25px;
+  letter-spacing: -0.7px;
+  margin: 8px 0;
+}
+.dialog p {
+  font-size: 12px;
+  color: #aaa;
+  line-height: 1.6;
+  margin: 6px 0 22px;
+}
+.dialog form {
+  display: grid;
+  gap: 17px;
+}
+.dialog form label {
+  font-size: 12px;
+  color: #ddd;
+  display: grid;
+  gap: 8px;
+}
+.dialog form label span {
+  color: #888;
+  font-size: 10px;
+}
+.dialog input {
+  width: 100%;
+  background: #151515;
+  border: 1px solid #444;
+  border-radius: 5px;
+  color: #eee;
+  padding: 11px 12px;
+}
+.dialog form small {
+  color: #888;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dialog .form-error {
+  color: #f3a382;
+  margin: 0;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+}

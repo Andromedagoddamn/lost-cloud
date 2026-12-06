@@ -1,0 +1,37 @@
+{
+  "name": "lostcloud-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test:media": "node --test tests/media-session.test.mjs",
+    "test:e2e": "node tests/smoke.mjs",
+    "lint": "eslint src public",
+    "format": "prettier --write src public tests scripts *.js *.json index.html",
+    "format:check": "prettier --check src public tests scripts *.js *.json index.html",
+    "test:unit": "node --test tests/*.test.mjs && node tests/search.mjs",
+    "test:offline": "node scripts/offline-smoke.mjs",
+    "check": "npm run lint && npm run format:check && npm run test:unit && npm run build",
+    "test:visual": "node scripts/compare-builds.mjs"
+  },
+  "dependencies": {
+    "@number-flow/react": "^0.6.2",
+    "@tanstack/react-virtual": "^3.13.12",
+    "fuse.js": "^7.5.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "eslint": "^9.39.1",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.5.0",
+    "playwright": "^1.51.0",
+    "pngjs": "^7.0.0",
+    "prettier": "^3.6.2",
+    "vite": "^6.1.0"
+  }
+}

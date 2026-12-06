@@ -1,0 +1,218 @@
+.track-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  scrollbar-color: #444 transparent;
+  scrollbar-width: thin;
+  -webkit-tap-highlight-color: transparent;
+}
+.track-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border-bottom: 1px solid #262626;
+  padding: 0 4px;
+  color: #ddd;
+}
+@media (hover: hover) and (pointer: fine) {
+  .track-row:hover {
+    background: #202020;
+  }
+}
+.track-row.current {
+  isolation: isolate;
+}
+/* Fade the full cloudscape layer into the library at both sides. */
+.track-row .track-cloudscape {
+  position: absolute;
+  inset: 0;
+  background: #202020;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 15%, #000 82%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 15%, #000 82%, transparent);
+}
+.track-row .cloudscape-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 0;
+  pointer-events: none;
+}
+.track-row .track-cloudscape-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(18, 18, 18, 0.9) 0%,
+    rgba(18, 18, 18, 0.6) 52%,
+    rgba(18, 18, 18, 0.2) 100%
+  );
+}
+.track-row.current > .track-main,
+.track-row.current > .duration,
+.track-row.current > .icon-button {
+  position: relative;
+  z-index: 1;
+}
+.track-main {
+  display: grid;
+  grid-template-columns: 22px 42px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  background: none;
+  text-align: left;
+  color: inherit;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+}
+.track-number {
+  color: #777;
+  font-size: 10px;
+  text-align: center;
+}
+.track-row.current .track-number {
+  color: #ff8c59;
+}
+.artwork {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  background: #292929;
+  color: #6c6c6c;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.artwork img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.track-text,
+.now-text {
+  min-width: 0;
+}
+.track-text strong,
+.now-text strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+.track-text small,
+.now-text small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: #929292;
+  margin-top: 5px;
+}
+.track-state {
+  width: 100px;
+  font-size: 10px;
+  color: #858585;
+}
+.track-state.available {
+  color: #9eafa1;
+}
+.duration {
+  width: 32px;
+  font-size: 10px;
+  color: #929292;
+}
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  background: none;
+  color: #aaa;
+  padding: 7px;
+  border-radius: 5px;
+}
+.icon-button:hover {
+  color: #fff;
+  background: #303030;
+}
+.download {
+  margin-right: 3px;
+}
+.empty {
+  margin: auto;
+  max-width: 400px;
+  text-align: center;
+  color: #aaa;
+  padding: 40px 10px;
+}
+.empty.compact {
+  padding: 35px 10px;
+}
+.empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #282522;
+  color: #e18b60;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 17px;
+}
+.empty h3 {
+  font-size: 16px;
+  color: #e6e6e6;
+  margin: 0 0 9px;
+}
+.empty p {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0 auto 20px;
+}
+.alerts {
+  margin: -10px 0 18px;
+  color: #e9ad92;
+}
+.alerts p {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 5px 0;
+  line-height: 1.5;
+}
+.alerts svg {
+  flex: none;
+  margin-top: 1px;
+}
+.history-list {
+  overflow: auto;
+}
+.history-item {
+  border-bottom: 1px solid #303030;
+  padding: 18px 4px;
+}
+.history-item > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.history-item strong {
+  font-size: 13px;
+}
+.history-item small,
+.history-item p {
+  font-size: 11px;
+  color: #999;
+}
+.history-item p {
+  line-height: 1.6;
+  margin-bottom: 0;
+}
+.history-item .form-error {
+  color: #f3a382;
+}

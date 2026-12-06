@@ -1,0 +1,12 @@
+/* Import order preserves the existing cascade. */
+@import './styles/base.css';
+@import './styles/track-list.css';
+@import './styles/playback-and-dialogs.css';
+@import './styles/base-layout.css';
+@import './styles/player.css';
+@import './styles/equalizer.css';
+@import './styles/library.css';
+@import './styles/layout.css';
+@import './styles/motion.css';
+
+@import './styles/artist.css';

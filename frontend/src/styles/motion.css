@@ -1,0 +1,203 @@
+.download:disabled:has(.downloading-arrow) {
+  opacity: 1;
+}
+.downloading-arrow {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: linear-gradient(
+    to bottom,
+    #925031 0%,
+    #ff965e 15%,
+    #fff2d7 25%,
+    #ff965e 35%,
+    #925031 50%,
+    #ff965e 65%,
+    #fff2d7 75%,
+    #ff965e 85%,
+    #925031 100%
+  );
+  background-size: 100% 400%;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3'/%3E%3C/svg%3E")
+    center/contain no-repeat;
+  animation: download-glow 1.4s linear infinite;
+}
+@keyframes download-glow {
+  from {
+    background-position: 0 66.6667%;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .downloading-arrow {
+    animation: none;
+    background: #ff965e;
+  }
+}
+@property --seek-thumb-reveal {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+@keyframes seek-thumb-appear {
+  from {
+    --seek-thumb-reveal: 0;
+  }
+  to {
+    --seek-thumb-reveal: 1;
+  }
+}
+.player-card-current .timeline {
+  animation: seek-thumb-appear 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.player .timeline input::-webkit-slider-thumb {
+  opacity: var(--seek-thumb-reveal, 1);
+  transform: scale(var(--seek-thumb-reveal, 1));
+}
+.player .timeline input::-moz-range-thumb {
+  opacity: var(--seek-thumb-reveal, 1);
+  transform: scale(var(--seek-thumb-reveal, 1));
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-card-current .timeline {
+    animation: none;
+  }
+}
+
+html,
+body,
+#root {
+  touch-action: pan-x pan-y;
+}
+@media (max-width: 700px) {
+  .search input,
+  .dialog input {
+    font-size: 16px;
+  }
+}
+
+:root {
+  --surface-enter: 220ms;
+  --surface-exit: 160ms;
+  --surface-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .backdrop,
+  .lc-stats[open]::backdrop {
+    animation: surface-fade var(--surface-enter) ease-out both;
+  }
+  .backdrop > :is(.dialog, .eq-dialog),
+  .lc-stats[open] {
+    animation: surface-enter var(--surface-enter) var(--surface-ease) both;
+  }
+  .backdrop[data-closing],
+  .lc-stats[data-closing]::backdrop {
+    animation: surface-fade var(--surface-exit) ease-in reverse both;
+  }
+  .backdrop[data-closing] > :is(.dialog, .eq-dialog),
+  .lc-stats[data-closing] {
+    animation: surface-exit var(--surface-exit) ease-in both;
+  }
+
+  .sort-menu[open] .sort-popover {
+    transform-origin: top;
+    animation: popover-enter var(--surface-enter) var(--surface-ease) both;
+  }
+  .sort-menu[data-closing] .sort-popover {
+    pointer-events: none;
+    animation: popover-enter var(--surface-exit) ease-in reverse both;
+  }
+
+  .karaoke-dialog {
+    opacity: 0;
+    transform: translateY(5px) scale(0.99);
+    transition:
+      opacity var(--surface-exit) ease-in,
+      transform var(--surface-exit) ease-in,
+      display var(--surface-exit) allow-discrete,
+      overlay var(--surface-exit) allow-discrete;
+  }
+  .karaoke-dialog::backdrop {
+    opacity: 0;
+    transition:
+      opacity var(--surface-exit) ease-in,
+      display var(--surface-exit) allow-discrete,
+      overlay var(--surface-exit) allow-discrete;
+  }
+  .karaoke-dialog[open] {
+    opacity: 1;
+    transform: none;
+    transition-duration: var(--surface-enter);
+    transition-timing-function: var(--surface-ease);
+  }
+  .karaoke-dialog[open]::backdrop {
+    opacity: 1;
+    transition-duration: var(--surface-enter);
+    transition-timing-function: ease-out;
+  }
+  @starting-style {
+    .karaoke-dialog[open] {
+      opacity: 0;
+      transform: translateY(8px) scale(0.99);
+    }
+    .karaoke-dialog[open]::backdrop {
+      opacity: 0;
+    }
+  }
+
+  :is(.history-item, .lc-stats) details::details-content {
+    opacity: 0;
+    transition:
+      opacity var(--surface-exit) ease-in,
+      content-visibility var(--surface-exit) allow-discrete;
+  }
+  :is(.history-item, .lc-stats) details[open]::details-content {
+    opacity: 1;
+    transition:
+      opacity var(--surface-enter) ease-out,
+      content-visibility var(--surface-enter) allow-discrete;
+  }
+}
+
+@keyframes surface-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes surface-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes surface-exit {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(5px) scale(0.99);
+  }
+}
+
+@keyframes popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

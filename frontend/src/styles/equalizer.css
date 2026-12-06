@@ -1,0 +1,383 @@
+.eq-enabled {
+  color: #ff8956 !important;
+}
+.eq-dialog {
+  width: min(760px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  background: #1c1c1c;
+  border: 1px solid #3b3b3b;
+  border-radius: 12px;
+  padding: 26px;
+  color: #eee;
+  box-shadow: 0 20px 70px #0009;
+}
+.eq-dialog header {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.eq-dialog header > div {
+  flex: 1;
+}
+.eq-dialog h2 {
+  margin: 0;
+  font-size: 25px;
+}
+.eq-dialog p {
+  color: #aaa;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.eq-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #ccc;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.eq-switch input {
+  accent-color: #ff733b;
+  width: 17px;
+  height: 17px;
+}
+.eq-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  margin-top: 24px;
+  gap: 12px;
+}
+.eq-tools label {
+  display: grid;
+  gap: 6px;
+  color: #999;
+  font-size: 11px;
+}
+.eq-tools select {
+  background: #292929;
+  color: #eee;
+  border: 1px solid #414141;
+  border-radius: 6px;
+  padding: 9px;
+}
+.eq-tools button {
+  background: none;
+  color: #aaa;
+  padding: 10px;
+}
+.eq-tools button:hover {
+  color: #fff;
+}
+.eq-chart {
+  margin-top: 20px;
+  background: #171717;
+  border-radius: 8px;
+  padding: 10px;
+}
+.eq-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+}
+.eq-chart circle {
+  cursor: ns-resize;
+}
+.eq-bands {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.eq-bands label {
+  display: grid;
+  gap: 8px;
+  text-align: center;
+  color: #aaa;
+  font-size: 11px;
+}
+.eq-bands input {
+  width: 100%;
+  accent-color: #ff733b;
+}
+.eq-bands strong {
+  color: #ff9a6e;
+  font-size: 11px;
+}
+.eq-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 20px !important;
+}
+.eq-foot svg {
+  color: #83bd91;
+}
+@media (max-width: 700px) {
+  .eq-dialog {
+    padding: 20px;
+  }
+  .eq-bands {
+    gap: 5px;
+  }
+  .eq-bands label {
+    font-size: 10px;
+  }
+}
+.eq-dialog {
+  width: min(800px, 100%);
+  padding: 32px;
+  background: #1b1b1b;
+  border-color: #343434;
+  border-radius: 14px;
+}
+.eq-dialog header {
+  align-items: center;
+  gap: 18px;
+}
+.eq-dialog h2 {
+  font-size: 27px;
+  letter-spacing: -0.6px;
+}
+.eq-dialog header p {
+  margin-top: 7px;
+  color: #999;
+}
+.eq-dialog header .icon-button {
+  margin-left: 4px;
+}
+.eq-switch {
+  position: relative;
+  gap: 10px;
+  flex-direction: row-reverse;
+  color: #bdbdbd;
+}
+.eq-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 38px;
+  height: 22px;
+  right: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.eq-switch-track {
+  width: 38px;
+  height: 22px;
+  display: block;
+  border-radius: 20px;
+  background: #454545;
+  transition: background 0.2s;
+}
+.eq-switch-track:after {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 3px;
+  border-radius: 50%;
+  background: #ddd;
+  transition: transform 0.2s;
+}
+.eq-switch input:checked + .eq-switch-track {
+  background: #ff733b;
+}
+.eq-switch input:checked + .eq-switch-track:after {
+  transform: translateX(16px);
+  background: #fff;
+}
+.eq-switch input:focus-visible + .eq-switch-track {
+  outline: 2px solid #ffad82;
+  outline-offset: 3px;
+}
+.eq-tools {
+  margin-top: 30px;
+  align-items: end;
+}
+.eq-tools label {
+  gap: 9px;
+}
+.eq-tools-caption,
+.eq-band-heading {
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: #8b8b8b;
+  font-weight: 600;
+}
+.eq-tools select {
+  min-width: 182px;
+  padding: 10px 34px 10px 12px;
+  background: #292929;
+  border-color: #404040;
+}
+.eq-tools button {
+  font-size: 12px;
+  border-radius: 6px;
+}
+.eq-tools button:hover {
+  background: #303030;
+}
+.eq-chart {
+  margin-top: 20px;
+  background: #151515;
+  padding: 14px 18px;
+}
+.eq-band-heading {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 24px;
+}
+.eq-bands {
+  gap: 8px;
+  margin-top: 12px;
+}
+.eq-bands label {
+  min-width: 0;
+  gap: 10px;
+  text-align: left;
+  padding: 12px 10px 14px;
+  background: #242424;
+  border-radius: 7px;
+}
+.eq-bands label > span {
+  color: #aaa;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.eq-bands strong {
+  font-size: 19px;
+  color: #e9e9e9;
+  font-weight: 600;
+}
+.eq-bands strong small {
+  font-size: 10px;
+  font-weight: 400;
+  color: #999;
+}
+.eq-bands input {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 4px;
+  margin: 4px 0;
+  background: #444;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.eq-bands input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ff854e;
+  border: 2px solid #242424;
+  box-shadow: 0 0 0 1px #ff854e;
+}
+.eq-bands input::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff854e;
+  border: 1px solid #ff854e;
+}
+.eq-foot {
+  padding-top: 16px;
+  border-top: 1px solid #333;
+  margin-top: 22px !important;
+  color: #888 !important;
+}
+.eq-foot svg {
+  color: #83bd91;
+}
+@media (max-width: 700px) {
+  .eq-dialog {
+    padding: 22px;
+  }
+  .eq-bands {
+    gap: 4px;
+  }
+  .eq-bands label {
+    padding: 10px 5px;
+  }
+  .eq-bands strong {
+    font-size: 15px;
+  }
+  .eq-switch-text {
+    font-size: 11px;
+  }
+  .eq-chart {
+    padding: 8px;
+  }
+}
+.eq-bands label > span {
+  font-size: 13px;
+  color: #c2c2c2;
+}
+.eq-bands strong {
+  font-size: 26px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.eq-bands strong small {
+  font-size: 12px;
+  color: #b3b3b3;
+}
+.eq-band-heading {
+  font-size: 11px;
+  color: #aaa;
+}
+@media (max-width: 700px) {
+  .eq-bands label > span {
+    font-size: 12px;
+  }
+  .eq-bands strong {
+    font-size: 21px;
+  }
+  .eq-bands strong small {
+    font-size: 11px;
+  }
+}
+.eq-bands label {
+  position: relative;
+  gap: 12px;
+  padding: 16px 14px;
+  min-height: 96px;
+  align-content: center;
+}
+.eq-bands label > span {
+  font-size: 14px;
+}
+.eq-bands strong {
+  font-size: 30px;
+}
+.eq-bands strong small {
+  font-size: 13px;
+}
+.eq-bands input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+.eq-bands label:focus-within {
+  outline: 2px solid #ff8956;
+  outline-offset: 2px;
+}
+@media (max-width: 700px) {
+  .eq-bands label {
+    padding: 10px 7px;
+    min-height: 78px;
+    gap: 8px;
+  }
+  .eq-bands label > span {
+    font-size: 12px;
+  }
+  .eq-bands strong {
+    font-size: 21px;
+  }
+  .eq-bands strong small {
+    font-size: 11px;
+  }
+}

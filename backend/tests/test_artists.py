@@ -1,0 +1,102 @@
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+
+
+class ArtistProvider:
+    downloads = 0
+    artwork_downloads = 0
+    download_tokens = []
+
+    @staticmethod
+    def artist_tracks(url, token):
+        assert token is None
+        return {'id': '1', 'name': 'Artist', 'avatar_url': None, 'permalink_url': 'https://soundcloud.com/a'}, [
+            {'id': '2', 'title': 'New', 'artist': 'Artist', 'duration': 10, 'artwork_url': 'https://i1.sndcdn.com/example.jpg', 'permalink_url': 'https://soundcloud.com/a/new', 'released_at': 2},
+            {'id': '1', 'title': 'Old', 'artist': 'Artist', 'duration': 10, 'artwork_url': None, 'permalink_url': 'https://soundcloud.com/a/old', 'released_at': 1},
+        ]
+
+    @classmethod
+    def download(cls, track, token, directory):
+        cls.downloads += 1
+        cls.download_tokens.append(token)
+        name = track['id'] + '.mp3'
+        (Path(directory) / name).write_bytes(b'0123456789')
+        return name, {}
+
+    @classmethod
+    def artwork(cls, url, track_id, directory):
+        cls.artwork_downloads += 1
+        name = track_id + '.jpg'
+        (Path(directory) / name).write_bytes(b'image')
+        return name
+
+
+def test_artist_tracks_play_and_like(tmp_path):
+    ArtistProvider.downloads = 0
+    ArtistProvider.artwork_downloads = 0
+    ArtistProvider.download_tokens = []
+    app = create_app(tmp_path, ArtistProvider)
+    with sqlite3.connect(tmp_path / 'lostcloud.sqlite3') as con:
+        con.execute("INSERT INTO tracks (id,title,artist,permalink_url,added_at) VALUES ('1','Old','Artist','https://soundcloud.com/a/old','2026')")
+        con.execute("INSERT INTO settings VALUES ('oauth_token', 'secret')")
+        con.execute("INSERT INTO settings VALUES ('datadome_cookie', 'session-cookie')")
+    client = TestClient(app)
+    first = client.get('/api/artists/by-track/1?limit=1').json()
+    assert first['artist']['name'] == 'Artist'
+    assert first['items'][0]['id'] == '2'
+    assert first['items'][0]['artwork_url'] == '/api/artwork/2'
+    assert client.get('/api/artwork/2').content == b'image'
+    assert client.get('/api/artwork/2').content == b'image'
+    assert ArtistProvider.artwork_downloads == 1
+    assert first['next_offset'] == 1
+    assert client.get('/api/artists/by-track/2?offset=1').json()['items'][0]['id'] == '1'
+    # Visualisation and equalizer prewarming must never download an unplayed track.
+    assert client.head('/api/audio/2?eq=1,0,0,0,0&warm=1').status_code == 404
+    assert client.get('/api/levels/2').status_code == 404
+    assert ArtistProvider.downloads == 0
+    audio = client.get('/api/audio/2', headers={'Range': 'bytes=2-4'})
+    assert audio.status_code == 206 and audio.content == b'234'
+    assert client.get('/api/audio/2').content == b'0123456789'
+    assert ArtistProvider.downloads == 1
+    assert ArtistProvider.download_tokens == [None]
+    assert client.post('/api/artists/tracks/2/like').json()['liked']
+    assert ArtistProvider.download_tokens == [None, None]
+    assert any(item['id'] == '2' for item in client.get('/api/tracks').json()['items'])
+    assert client.get('/api/artists/by-track/1').json()['items'][0]['liked']
+
+
+def test_slow_artist_does_not_block_another_profile(tmp_path):
+    started = Event()
+    release = Event()
+
+    class SlowProvider(ArtistProvider):
+        @staticmethod
+        def artist_tracks(url, token):
+            if url.endswith('/slow'):
+                started.set()
+                assert release.wait(5)
+            return {'id': '1', 'name': 'Artist'}, []
+
+    app = create_app(tmp_path, SlowProvider)
+    with sqlite3.connect(tmp_path / 'lostcloud.sqlite3') as con:
+        con.executemany(
+            'INSERT INTO tracks (id,title,artist,permalink_url,added_at) VALUES (?,?,?,?,?)',
+            [('1', 'Slow', 'Artist', 'https://soundcloud.com/a/slow', '2026'),
+             ('2', 'Fast', 'Artist', 'https://soundcloud.com/b/fast', '2026')],
+        )
+    client = TestClient(app)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(client.get, '/api/artists/by-track/1')
+        try:
+            assert started.wait(3)
+            fast = pool.submit(client.get, '/api/artists/by-track/2')
+            assert fast.result(timeout=3).status_code == 200
+        finally:
+            release.set()
+        assert slow.result(timeout=3).status_code == 200

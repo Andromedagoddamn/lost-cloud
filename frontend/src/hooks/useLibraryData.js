@@ -1,0 +1,134 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { request, loadLibraryTracks } from '../lib/api';
+
+export function useLibraryData(view, deferredQuery, setActionError) {
+  const [refresh, setRefresh] = useState(0);
+  const previousStatus = useRef(null);
+  const [status, setStatus] = useState(null);
+  const [serverError, setServerError] = useState('');
+  const [downloadingId, setDownloadingId] = useState(null);
+  useEffect(() => {
+    let active = true;
+    const poll = () =>
+      fetch('/current-download.json', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (active) setDownloadingId(typeof data?.id === 'string' ? data.id : null);
+        })
+        .catch(() => {
+          if (active) setDownloadingId(null);
+        });
+    poll();
+    const timer = setInterval(poll, 1500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+  const [tracks, setTracks] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [recentlyDownloaded, setRecentlyDownloaded] = useState(() => new Set());
+  const downloadSnapshot = useRef(null);
+  useEffect(() => {
+    if (!recentlyDownloaded.size) return;
+    const timer = setTimeout(() => setRecentlyDownloaded(new Set()), 1600);
+    return () => clearTimeout(timer);
+  }, [recentlyDownloaded]);
+  useEffect(() => {
+    if (deferredQuery) {
+      downloadSnapshot.current = null;
+      return;
+    }
+    const current = new Set(tracks.filter((t) => t.downloaded).map((t) => String(t.id)));
+    if (downloadSnapshot.current && status?.sync_running) {
+      const added = [...current].filter((id) => !downloadSnapshot.current.has(id));
+      if (added.length) setRecentlyDownloaded(new Set(added));
+    }
+    downloadSnapshot.current = current;
+  }, [tracks, deferredQuery, status?.sync_running]);
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const historyLoaded = useRef(false);
+  const loadStatus = useCallback(async () => {
+    try {
+      const next = await request('/api/status');
+      setStatus(next);
+      setServerError('');
+      const previous = previousStatus.current;
+      if (
+        previous &&
+        ((previous.sync_running && !next.sync_running) ||
+          previous.last_sync !== next.last_sync ||
+          previous.likes_revision !== next.likes_revision ||
+          previous.total_tracks !== next.total_tracks ||
+          previous.downloaded_tracks !== next.downloaded_tracks)
+      )
+        setRefresh((n) => n + 1);
+      previousStatus.current = next;
+    } catch {
+      setServerError('Нет связи с сервером');
+      setStatus((previous) => (previous ? { ...previous, connected: false } : null));
+    }
+  }, []);
+  useEffect(() => {
+    loadStatus();
+    const timer = setInterval(loadStatus, 5000);
+    return () => clearInterval(timer);
+  }, [loadStatus]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadLibraryTracks(signal)
+      .then(({ items, total }) => {
+        if (signal.aborted) return;
+        setTracks(items);
+        setTotal(total);
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        setTracks([]);
+        setTotal(0);
+        setActionError(`Не удалось загрузить коллекцию: ${err.message}`);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [refresh, setActionError]);
+  useEffect(() => {
+    if (view !== 'history') return;
+    let cancelled = false;
+    if (!historyLoaded.current) setHistoryLoading(true);
+    request('/api/sync/history?include_tracks=false')
+      .then((data) => {
+        if (!cancelled) {
+          setHistory(data.items || []);
+          historyLoaded.current = true;
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setActionError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, refresh, setActionError]);
+  return {
+    status,
+    serverError,
+    downloadingId,
+    tracks,
+    setTracks,
+    total,
+    loading,
+    recentlyDownloaded,
+    history,
+    historyLoading,
+    setRefresh,
+    loadStatus,
+  };
+}

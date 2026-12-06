@@ -1,0 +1,121 @@
+.artist-page {
+  min-height: 0;
+}
+.artist-back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  padding: 8px 0;
+  color: #aaa;
+  background: none;
+}
+.artist-back:hover {
+  color: #fff;
+}
+.artist-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-color: #444 transparent;
+  scrollbar-width: thin;
+}
+.artist-header {
+  display: flex;
+  align-items: end;
+  gap: 24px;
+  padding: 28px 0 32px;
+}
+.artist-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 144px;
+  height: 144px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #292522;
+  color: #df8960;
+}
+.artist-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.artist-header-text {
+  min-width: 0;
+  padding-bottom: 5px;
+}
+.artist-header h1 {
+  margin: 9px 0;
+  font-size: clamp(28px, 4vw, 48px);
+  line-height: 1.08;
+  letter-spacing: -1.2px;
+  overflow-wrap: anywhere;
+}
+.artist-header p {
+  color: #999;
+  margin: 0;
+}
+.artist-section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 0 4px 14px;
+  border-bottom: 1px solid #303030;
+}
+.artist-section-heading h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.artist-section-heading span {
+  color: #888;
+  font-size: 11px;
+}
+.artist-track {
+  position: relative;
+  height: 70px;
+}
+.artist-like.liked,
+.artist-like.liked:disabled {
+  color: #ff8650;
+  opacity: 1;
+}
+.artist-message {
+  padding: 22px 4px;
+  color: #999;
+}
+.artist-error {
+  color: #e9ad92;
+}
+.artist-message button,
+.artist-more {
+  color: #ff9a6b;
+  background: none;
+  padding: 8px;
+}
+.artist-more {
+  display: block;
+  margin: 12px auto;
+}
+@media (max-width: 700px) {
+  .artist-header {
+    gap: 17px;
+    padding: 22px 0 27px;
+  }
+  .artist-avatar {
+    width: 100px;
+    height: 100px;
+  }
+  .artist-header h1 {
+    font-size: clamp(24px, 7vw, 32px);
+  }
+  .artist-scroll {
+    margin-right: calc(-1 * var(--library-gutter));
+    padding-right: var(--library-gutter);
+  }
+}

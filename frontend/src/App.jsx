@@ -1,0 +1,206 @@
+import React, { useDeferredValue, useState } from 'react';
+import { removeTrackOffline } from './offline';
+import Equalizer from './Equalizer';
+import SettingsDialog from './components/SettingsDialog';
+import { sortOptions } from './components/SortMenu';
+import Sidebar from './components/Sidebar';
+import LibraryView from './components/LibraryView';
+import DeleteTrackDialog from './components/DeleteTrackDialog';
+import Player from './components/Player';
+import ArtistView from './components/ArtistView';
+import StatisticsOverlay from './components/StatisticsOverlay';
+import { api } from './lib/api';
+import { readPreferences } from './lib/preferences';
+import { useModalPresence } from './hooks/useModalPresence';
+import { useViewportGestures } from './hooks/useViewportGestures';
+import { useVisibleTracks } from './hooks/useVisibleTracks';
+import { useLibraryData } from './hooks/useLibraryData';
+import { useOfflineLibrary } from './hooks/useOfflineLibrary';
+import { usePlayer } from './hooks/usePlayer';
+import { usePlayerCarousel } from './hooks/usePlayerCarousel';
+import { PLAYER_PREFERENCES, usePlayerPreferences } from './hooks/usePlayerPreferences';
+
+export default function App() {
+  useViewportGestures();
+  const [eqOpen, setEqOpen] = useState(false);
+  const saved = useState(() => readPreferences(PLAYER_PREFERENCES))[0];
+  const [view, setView] = useState(
+    ['library', 'offline', 'history'].includes(saved.view) ? saved.view : 'library',
+  );
+  const [query, setQuery] = useState(typeof saved.query === 'string' ? saved.query : '');
+  const deferredQuery = useDeferredValue(query);
+  const [jumpRequest, setJumpRequest] = useState(null);
+  const [artistTrack, setArtistTrack] = useState(null);
+  const [deleteCandidate, setDeleteCandidate] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [sort, setSort] = useState(
+    sortOptions.some(([id]) => id === saved.sort) ? saved.sort : 'downloaded',
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [statisticsOpen, setStatisticsOpen] = useState(false);
+  const settingsDialog = useModalPresence(settingsOpen);
+  const equalizerDialog = useModalPresence(eqOpen);
+  const statisticsDialog = useModalPresence(statisticsOpen);
+  const deleteDialog = useModalPresence(deleteCandidate);
+  const [actionError, setActionError] = useState('');
+  const library = useLibraryData(view, deferredQuery, setActionError);
+  const { status, serverError, tracks, setTracks, setRefresh, loadStatus } = library;
+  const offlineLibrary = useOfflineLibrary(setActionError);
+  const { offline, offlineIds, reloadOffline } = offlineLibrary;
+  const visibleTracks = useVisibleTracks({
+    tracks,
+    offline,
+    view,
+    deferredQuery,
+    offlineIds,
+    sort,
+  });
+  const player = usePlayer(saved, visibleTracks, setActionError, setDeleteCandidate);
+  const { audio, playback, current, eqEnabled, setEqEnabled, eqGains, setEqGains } = player;
+  const carouselState = usePlayerCarousel(player);
+  player.onEnded.current = carouselState.advanceAutomatically;
+  usePlayerPreferences({ audio, playback, current, elapsed: player.elapsed, view, query, sort });
+  async function confirmDelete() {
+    if (!deleteCandidate || deleting) return;
+    setDeleting(true);
+    const id = String(deleteCandidate.id);
+    try {
+      await api(`/api/tracks/${encodeURIComponent(id)}`, 'DELETE');
+      setTracks((old) => old.filter((t) => String(t.id) !== id));
+      player.removeFromQueue(id);
+      if (offlineIds.has(id)) {
+        try {
+          await removeTrackOffline(id);
+          await reloadOffline();
+        } catch {}
+      }
+      setDeleteCandidate(null);
+      setRefresh((n) => n + 1);
+      loadStatus();
+    } catch (err) {
+      setActionError(err.message);
+      setDeleteCandidate(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
+  async function sync() {
+    setActionError('');
+    try {
+      await api('/api/sync', 'POST', {});
+      setRefresh((n) => n + 1);
+      await loadStatus();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  }
+  return (
+    <div className="app-shell">
+      <Sidebar
+        view={view}
+        setView={(nextView) => {
+          setArtistTrack(null);
+          setView(nextView);
+        }}
+        status={status}
+        serverError={serverError}
+        offlineCount={offline.length}
+        eqEnabled={eqEnabled}
+        onOpenEqualizer={() => setEqOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      {artistTrack ? (
+        <ArtistView
+          key={artistTrack.id}
+          track={artistTrack}
+          player={player}
+          onBack={() => setArtistTrack(null)}
+          onLibraryChanged={() => {
+            setRefresh((n) => n + 1);
+            loadStatus();
+          }}
+        />
+      ) : (
+        <LibraryView
+          library={library}
+          offlineLibrary={offlineLibrary}
+          player={player}
+          view={view}
+          setView={setView}
+          query={query}
+          setQuery={setQuery}
+          sort={sort}
+          setSort={setSort}
+          visibleTracks={visibleTracks}
+          jumpRequest={deferredQuery ? null : jumpRequest}
+          actionError={actionError}
+          onSync={sync}
+          onOpenStatistics={() => setStatisticsOpen(true)}
+          onOpenEqualizer={() => setEqOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
+      <Player
+        player={player}
+        carouselState={carouselState}
+        offlineIds={offlineIds}
+        hasTracks={visibleTracks.length > 0}
+        onOpenArtist={setArtistTrack}
+        onReveal={() => {
+          if (!current) return;
+          if (!tracks.some((track) => String(track.id) === String(current.id))) {
+            setActionError('Трек не найден в коллекции Likes.');
+            return;
+          }
+          setActionError('');
+          setArtistTrack(null);
+          setQuery('');
+          setView('library');
+          setJumpRequest({ id: String(current.id), time: Date.now() });
+        }}
+      />
+      <audio ref={audio} preload="metadata" />
+      {statisticsDialog.value && (
+        <StatisticsOverlay
+          closing={statisticsDialog.closing}
+          tracks={tracks}
+          player={player}
+          loading={library.loading}
+          onClose={() => setStatisticsOpen(false)}
+        />
+      )}
+      {deleteDialog.value && (
+        <DeleteTrackDialog
+          closing={deleteDialog.closing}
+          track={deleteDialog.value}
+          deleting={deleting}
+          onCancel={() => setDeleteCandidate(null)}
+          onConfirm={confirmDelete}
+        />
+      )}
+      {equalizerDialog.value && (
+        <Equalizer
+          closing={equalizerDialog.closing}
+          nativeEqualizer={player.nativeEqualizer}
+          enabled={eqEnabled}
+          setEnabled={setEqEnabled}
+          gains={eqGains}
+          setGains={setEqGains}
+          close={() => setEqOpen(false)}
+        />
+      )}{' '}
+      {settingsDialog.value && (
+        <SettingsDialog
+          closing={settingsDialog.closing}
+          status={status}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={() => {
+            setSettingsOpen(false);
+            loadStatus();
+            setRefresh((n) => n + 1);
+          }}
+        />
+      )}
+    </div>
+  );
+}

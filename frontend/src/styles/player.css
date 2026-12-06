@@ -1,0 +1,585 @@
+.player {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 19px 22px 12px;
+  gap: 24px;
+}
+.player .transport {
+  position: static;
+  max-width: none;
+}
+.player .transport-buttons {
+  gap: 14px;
+}
+.player .timeline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -9px;
+  margin: 0;
+  gap: 0;
+}
+.player .timeline small {
+  display: none;
+}
+.player .timeline input {
+  margin: 0;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+.player .output {
+  justify-content: flex-end;
+}
+@media (max-width: 700px) {
+  .player {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 14px 7px;
+    gap: 10px;
+  }
+  .player .transport-buttons {
+    gap: 8px;
+  }
+  .player .output {
+    display: none;
+  }
+  .player .timeline input {
+    height: 18px;
+  }
+  .player .now-playing .artwork {
+    width: 38px;
+    height: 38px;
+  }
+}
+.player .timeline {
+  top: -22px;
+  z-index: 2;
+}
+.player .timeline input {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  touch-action: pan-x;
+}
+.player .timeline input::-webkit-slider-runnable-track {
+  height: 2px;
+  border: 0;
+  border-radius: 2px;
+  background: linear-gradient(to right, #ff733b var(--progress, 0%), #555 var(--progress, 0%));
+}
+.player .timeline input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -6px;
+  border: 0;
+  border-radius: 50%;
+  background: #ff733b;
+}
+.player .timeline input::-moz-range-track {
+  height: 2px;
+  border: 0;
+  border-radius: 2px;
+  background: #555;
+}
+.player .timeline input::-moz-range-progress {
+  height: 2px;
+  background: #ff733b;
+}
+.player .timeline input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #ff733b;
+}
+.play-toggle {
+  padding: 0;
+  line-height: 0;
+  place-items: center;
+}
+.play-toggle svg {
+  display: block;
+  flex: none;
+}
+.player {
+  touch-action: pan-y;
+}
+.player .play-toggle {
+  width: 44px;
+  height: 44px;
+}
+@media (max-width: 700px) {
+  .player .play-toggle {
+    width: 42px;
+  }
+}
+.player-carousel {
+  position: relative;
+  min-width: 0;
+  height: 56px;
+  overflow: hidden;
+}
+.player .player-carousel > .now-playing,
+.player .player-carousel > .carousel-neighbor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px 0 0;
+  animation: none;
+  opacity: 1;
+  translate: none;
+  transform: translateX(var(--swipe-offset, 0px));
+  transition: none;
+  inset: auto;
+  top: 0;
+  bottom: auto;
+  z-index: auto;
+  background: transparent;
+  border-radius: 0;
+}
+.player .player-carousel > .swipe-preview {
+  pointer-events: none;
+  flex-direction: row;
+  justify-content: flex-start;
+  overflow: hidden;
+}
+.player .player-carousel .now-text {
+  flex: 1;
+  min-width: 0;
+}
+.player.swipe-settling .player-carousel > div {
+  transition: transform 300ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+@media (max-width: 700px) {
+  .player-carousel {
+    height: 48px;
+  }
+  .player .player-carousel > .now-playing,
+  .player .player-carousel > .carousel-neighbor {
+    gap: 8px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player.swipe-settling .player-carousel > div {
+    transition: none;
+  }
+}
+.player {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  background: #151515;
+  border-top: 0;
+}
+.player .player-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 24px;
+  padding: 19px 22px 12px;
+  background: #1d1d1d;
+  border: 1px solid #333;
+  border-radius: 12px;
+  transform: translateX(var(--swipe-offset, 0px));
+  animation: none;
+  transition: none;
+  opacity: 1;
+  translate: none;
+  inset: auto;
+  top: 0;
+  pointer-events: auto;
+}
+.player .player-card-current {
+  left: 0;
+}
+.player .player-card .now-playing,
+.player.is-swiping .player-card .now-playing {
+  animation: none;
+  transform: none;
+  opacity: 1;
+  transition: none;
+}
+.player .player-card.swipe-preview {
+  flex-direction: initial;
+  justify-content: initial;
+  pointer-events: none;
+  overflow: visible;
+}
+.player.swipe-settling .player-card {
+  transition: transform 300ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.neighbor-song {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.neighbor-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: #555;
+}
+.player .player-card .timeline {
+  top: -22px;
+}
+.player-card-neighbor .now-text {
+  min-width: 0;
+}
+.player-card-neighbor .transport {
+  display: grid;
+  place-items: center;
+}
+.player .player-card .output {
+  min-width: 100px;
+}
+@media (max-width: 700px) {
+  .player .player-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 14px 7px;
+    gap: 10px;
+  }
+  .neighbor-song {
+    gap: 8px;
+  }
+  .neighbor-song .artwork {
+    width: 38px;
+    height: 38px;
+  }
+  .player .player-card .output {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player.swipe-settling .player-card {
+    transition: none;
+  }
+}
+.player .player-card .timeline {
+  top: -13px;
+  left: 10px;
+  right: 10px;
+}
+.player .neighbor-progress {
+  top: 8px;
+  left: 10px;
+  right: 10px;
+}
+.player .player-card {
+  padding-top: 22px;
+}
+.player .timeline input:focus-visible {
+  outline: none;
+}
+.player .timeline input:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px #ff895640;
+}
+/* Artwork-backed player, based on the user's concept. */
+.player .player-card {
+  grid-template-columns: minmax(0, 1fr) 60px;
+  gap: clamp(12px, 10.18px + 0.568vw, 16px);
+  padding: clamp(15px, 13.18px + 0.568vw, 19px) clamp(16px, 10.55px + 1.705vw, 28px)
+    clamp(8px, 6.18px + 0.568vw, 12px);
+  background: #282828;
+  border-color: #343434;
+  border-radius: 8px;
+  isolation: isolate;
+}
+.player .player-card .now-playing,
+.player .player-card .neighbor-song {
+  position: static;
+  min-width: 0;
+  gap: 0;
+}
+.player .player-card .now-text {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+.player .player-card .now-text strong {
+  font-size: clamp(1.375rem, 1.205rem + 0.852vw, 1.75rem);
+  font-weight: 700;
+  letter-spacing: 0.1px;
+  line-height: 1.15;
+  color: #f5f5f5;
+}
+.player .player-card .now-text small {
+  font-size: clamp(0.75rem, 0.693rem + 0.284vw, 0.875rem);
+  font-weight: 300;
+  color: #b7b7b7;
+  margin-top: 4px;
+}
+.player .player-card .player-artist {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  margin-top: 4px;
+  border: 0;
+  background: transparent;
+  color: #b7b7b7;
+  font-size: clamp(0.75rem, 0.693rem + 0.284vw, 0.875rem);
+  font-weight: 300;
+  text-align: left;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.player .player-card .player-artist:hover,
+.player .player-card .player-artist:focus-visible {
+  color: #fff;
+  text-decoration: underline;
+}
+.player .player-card .player-art-button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 42%;
+  height: 100%;
+  border-radius: 0;
+  z-index: 0;
+  opacity: 1;
+  outline: none !important;
+}
+.player .player-card .player-art-button .artwork,
+.player .player-card .neighbor-song > .artwork {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  mask-image: linear-gradient(to right, transparent, #000 62%);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 62%);
+  pointer-events: none;
+}
+.player .player-card .neighbor-song > .artwork {
+  left: auto;
+  right: 0;
+  width: 42%;
+  z-index: 0;
+}
+.player .player-card .artwork img {
+  object-position: center 45%;
+  filter: brightness(0.76);
+}
+.player .player-card .player-art-button:hover .artwork img {
+  filter: brightness(0.9);
+}
+.player .player-card .artwork > svg {
+  display: none;
+}
+.player .player-card .transport {
+  position: static;
+  z-index: 2;
+}
+.player .player-card .play-toggle {
+  width: 52px;
+  height: 52px;
+  border-radius: 0;
+  background: transparent;
+  color: #ffffffe0;
+  padding: 0;
+}
+.player .player-card .play-toggle svg {
+  width: 34px;
+  height: 34px;
+  stroke-width: 1.2;
+}
+.player .player-card .play-toggle:not(:disabled):hover {
+  color: #fff;
+  background: transparent;
+}
+.player .player-card .output {
+  position: absolute;
+  right: 104px;
+  bottom: 7px;
+  z-index: 2;
+  gap: 6px;
+  min-width: 0;
+  font-size: 9px;
+}
+.player .player-card .output span {
+  display: none;
+}
+.player .player-card .output svg {
+  width: 13px;
+  height: 13px;
+}
+.player .player-card .output input {
+  width: 60px;
+}
+.player .player-card .timeline {
+  z-index: 4;
+  left: 8px;
+  right: 8px;
+}
+@media (max-width: 700px) {
+  .player .player-card {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+  .player .player-card .now-text small {
+    margin-top: 3px;
+  }
+  .player .player-card .play-toggle {
+    width: 44px;
+    height: 44px;
+  }
+  .player .player-card .play-toggle svg {
+    width: 30px;
+    height: 30px;
+  }
+  .player .player-card .output {
+    display: none;
+  }
+  .player .player-card .player-art-button,
+  .player .player-card .neighbor-song > .artwork {
+    width: 46%;
+  }
+}
+@media (max-width: 700px) {
+  .player {
+    overflow: clip;
+    overflow-clip-margin: 8px;
+  }
+  .player .player-card .timeline {
+    top: -21px;
+    left: 0;
+    right: 0;
+  }
+  .player .neighbor-progress {
+    top: 0;
+    left: 0;
+    right: 0;
+  }
+  .player .timeline input::-webkit-slider-thumb {
+    width: 12px;
+    height: 12px;
+    margin-top: -5px;
+  }
+  .player .timeline input::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+  }
+}
+@media (max-width: 700px) {
+  .player {
+    overflow: visible;
+    clip-path: inset(-22px 0 0 0);
+    z-index: 1;
+  }
+}
+.player .player-card .transport-buttons,
+.player .player-card-neighbor > .transport > .play-toggle {
+  transform: translateX(-38px);
+}
+.player .player-card .now-playing,
+.player .player-card .neighbor-song {
+  padding-right: 38px;
+}
+.player .player-card .now-text .player-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.player-title > span {
+  display: inline-block;
+  white-space: nowrap;
+  vertical-align: top;
+}
+.player-title.title-overflow {
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 32px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 32px), transparent 100%);
+}
+.player-title .title-scrolling {
+  padding-right: 32px;
+  animation: player-title-scroll var(--title-duration) linear infinite;
+}
+@keyframes player-title-scroll {
+  0%,
+  12% {
+    transform: translateX(0);
+  }
+  45%,
+  60% {
+    transform: translateX(calc(var(--title-distance) - 32px));
+  }
+  94%,
+  100% {
+    transform: translateX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-title .title-scrolling {
+    animation: none;
+  }
+}
+.artwork img {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.artwork img.artwork-loaded {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .artwork img {
+    transition: none;
+  }
+}
+.search input:focus-visible {
+  outline: none;
+}
+
+.karaoke-dialog {
+  width: min(360px, calc(100% - 32px));
+  margin: auto;
+  padding: 22px;
+  border: 1px solid #444;
+  border-radius: 16px;
+  background: #1d1d1d;
+  color: #fff;
+}
+.karaoke-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+.karaoke-dialog h2 {
+  margin: 0 0 16px;
+}
+.karaoke-dialog label,
+.karaoke-dialog input {
+  display: block;
+  width: 100%;
+}
+.karaoke-dialog input {
+  margin: 12px 0 18px;
+}
+.karaoke-dialog button {
+  padding: 10px 14px;
+  border: 1px solid #555;
+  border-radius: 8px;
+}
+
+.topbar .karaoke-toggle {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+}
