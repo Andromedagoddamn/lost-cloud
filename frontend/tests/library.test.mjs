@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { loadLibraryTracks } from '../src/lib/api.js';
 import { selectTracks } from '../src/lib/library.js';
 import { readPreferences } from '../src/lib/preferences.js';
 
@@ -30,14 +31,39 @@ const select = (options = {}) =>
   });
 const ids = (items) => items.map((item) => item.id);
 
-test('Likes uses saved positions and places tracks without history after them', () => {
+test('Loads the snapshot in one request and uses pages with older servers', async (t) => {
+  const saved = Array.from({ length: 201 }, (_, index) => ({ id: String(index) }));
+  const snapshot = { items: saved, total: saved.length };
+  let hasSnapshot = true;
+  const fetch = t.mock.method(globalThis, 'fetch', async (path) => {
+    const url = new URL(path, 'http://localhost');
+    if (url.pathname === '/api/tracks/snapshot')
+      return hasSnapshot ? Response.json(snapshot) : new Response(null, { status: 404 });
+    const start = Number(url.searchParams.get('offset'));
+    return Response.json({ items: saved.slice(start, start + 200), total: saved.length });
+  });
+
+  assert.deepEqual(await loadLibraryTracks(), snapshot);
+  assert.equal(fetch.mock.callCount(), 1);
+
+  hasSnapshot = false;
+  fetch.mock.resetCalls();
+  assert.deepEqual(await loadLibraryTracks(), snapshot);
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
+test('Likes uses saved positions, keeps local saves on top, and places unknown history after', () => {
   const ranked = [
     { ...tracks[0], likes_position: 2 },
     tracks[2],
     { ...tracks[1], likes_position: 1 },
     { id: 'first', likes_position: 0 },
+    { id: 'local-old', local_only: 1, added_at: '2026-03-01' },
+    { id: 'local-new', local_only: 1, added_at: '2026-04-01' },
   ];
   assert.deepEqual(ids(select({ sort: 'likes', searchTracks: () => ranked })), [
+    'local-new',
+    'local-old',
     'first',
     '2',
     '1',

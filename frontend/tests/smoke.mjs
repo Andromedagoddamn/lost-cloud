@@ -41,14 +41,9 @@ const server = createServer(async (req, res) => {
     req.resume();
     return json(res, { connected: true });
   }
-  if (url.pathname === '/api/tracks') {
-    const query = (url.searchParams.get('q') || '').toLowerCase();
-    const all = configured
-      ? tracks.filter((t) => `${t.title} ${t.artist}`.toLowerCase().includes(query))
-      : [];
-    const offset = Number(url.searchParams.get('offset'));
-    const limit = Number(url.searchParams.get('limit'));
-    return json(res, { items: all.slice(offset, offset + limit), total: all.length });
+  if (url.pathname === '/api/tracks/snapshot') {
+    const items = configured ? tracks : [];
+    return json(res, { items, total: items.length });
   }
   if (url.pathname === '/api/artists/by-track/1')
     return json(res, {
@@ -74,6 +69,21 @@ const server = createServer(async (req, res) => {
         'base64',
       ),
     );
+  }
+  if (url.pathname === '/api/search/tracks') {
+    const offset = Number(url.searchParams.get('offset')) || 0;
+    const query = url.searchParams.get('q');
+    const items = Array.from({ length: offset ? 1 : 50 }, (_, index) => ({
+      id: String(12000 + offset + index),
+      title: `${query === 'cloud' ? 'Cloud' : query} result ${offset + index + 1}`,
+      artist: 'Cloud artist',
+      duration: 10,
+      artwork_url: null,
+      liked: false,
+      downloaded: false,
+      availability: 'unknown',
+    }));
+    return json(res, { items, next_offset: offset ? null : 50 });
   }
   if (url.pathname === '/api/sync/history')
     return json(res, {
@@ -224,6 +234,116 @@ try {
   await page.getByLabel('Ссылка на профиль').fill('https://soundcloud.com/test');
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await page.getByText('Track 1', { exact: true }).first().waitFor();
+  await page.getByRole('textbox', { name: 'Поиск музыки' }).press('ArrowUp');
+  await page.getByText('Поиск по всему SoundCloud').waitFor();
+  const searchRequests = [];
+  await page.route('**/api/search/**', async (route) => {
+    const url = new URL(route.request().url());
+    const query = url.searchParams.get('q');
+    const offset = Number(url.searchParams.get('offset')) || 0;
+    searchRequests.push([query, offset]);
+    if (query === 'empty') return route.fulfill({ json: { items: [], next_offset: null } });
+    if (query === 'error')
+      return route.fulfill({ status: 503, json: { detail: 'Поиск недоступен' } });
+    if (query === 'slow') await new Promise((resolve) => setTimeout(resolve, 700));
+    const items = Array.from({ length: offset ? 1 : 50 }, (_, index) => ({
+      id: String(12000 + offset + index),
+      title: `${query[0].toUpperCase()}${query.slice(1)} result ${offset + index + 1}`,
+      artist: 'Cloud artist',
+      duration: 10,
+      artwork_url: null,
+      liked: false,
+      downloaded: false,
+      availability: 'unknown',
+    }));
+    await route.fulfill({ json: { items, next_offset: offset ? null : 50 } });
+  });
+  const searchList = page.locator('.soundcloud-results .track-scroll');
+  const firstSearchResult = searchList.getByText('Cloud result 1', { exact: true });
+  await page.getByLabel('Поиск в SoundCloud').fill('cloud');
+  await page.waitForTimeout(100);
+  await expect(Promise.resolve(searchRequests.length === 0), 'Search was not debounced');
+  await firstSearchResult.waitFor();
+  await page.route('**/api/library/tracks/12000', (route) => {
+    if (route.request().method() !== 'PUT') throw new Error('Unexpected library save method');
+    tracks.push({ ...tracks[0], id: '12000', title: 'Cloud result 1', artist: 'Cloud artist' });
+    return route.fulfill({ json: { in_library: true } });
+  });
+  await searchList
+    .getByRole('button', { name: 'Добавить Cloud result 1 в библиотеку LostCloud', exact: true })
+    .click();
+  await searchList
+    .getByRole('button', { name: 'Cloud result 1 уже в библиотеке LostCloud', exact: true })
+    .waitFor();
+  await page.getByRole('button', { name: 'Слушать: Cloud result 1', exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector('audio').getAttribute('src') === '/api/audio/12000',
+  );
+  await page.getByRole('button', { name: 'Показать ещё' }).click();
+  await searchList.evaluate((list) => (list.scrollTop = list.scrollHeight));
+  await searchList.getByText('Cloud result 51', { exact: true }).waitFor();
+  await page.evaluate(() => window.mediaActions.nexttrack());
+  await page.waitForFunction(
+    () => document.querySelector('audio').getAttribute('src') === '/api/audio/12001',
+  );
+  await searchList.evaluate((list) => (list.scrollTop = 0));
+  await firstSearchResult.waitFor();
+  await page.getByLabel('Поиск в SoundCloud').fill('other');
+  await firstSearchResult.waitFor();
+  await page.getByLabel('Поиск в SoundCloud').fill('empty');
+  await page.getByRole('heading', { name: 'Ничего не найдено' }).waitFor();
+  await page.getByLabel('Поиск в SoundCloud').fill('error');
+  await page.getByText('Поиск недоступен').waitFor();
+  await Promise.all([
+    page.waitForResponse((response) => response.url().includes('q=error')),
+    page.getByRole('button', { name: 'Повторить' }).click(),
+  ]);
+  await Promise.all([
+    page.waitForRequest((request) => request.url().includes('q=slow')),
+    page.getByLabel('Поиск в SoundCloud').fill('slow'),
+  ]);
+  await page.getByLabel('Поиск в SoundCloud').fill('cloud');
+  await firstSearchResult.waitFor();
+  await page.waitForTimeout(750);
+  await expect(
+    page
+      .getByText('Slow result 1', { exact: true })
+      .count()
+      .then((count) => count === 0),
+    'An obsolete search response replaced the current results',
+  );
+  const expectedRequests = [
+    ['cloud', 0],
+    ['cloud', 50],
+    ['empty', 0],
+    ['error', 0],
+    ['error', 0],
+    ['slow', 0],
+    ['cloud', 0],
+  ];
+  await expect(
+    Promise.resolve(JSON.stringify(searchRequests) === JSON.stringify(expectedRequests)),
+    `Unexpected SoundCloud requests ${JSON.stringify(searchRequests)}`,
+  );
+  await page.keyboard.press('ArrowDown');
+  await page.getByRole('textbox', { name: 'Поиск музыки' }).waitFor();
+  await page
+    .locator('.search-pages')
+    .evaluate((track) => Promise.all(track.getAnimations().map((animation) => animation.finished)));
+  const field = await page.locator('.search').boundingBox();
+  const x = field.x + field.width / 2;
+  const y = field.y + field.height - 4;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - field.height / 2, { steps: 5 });
+  await page.waitForFunction(() => {
+    const pages = document.querySelector('.search-pages');
+    const shift = new DOMMatrix(getComputedStyle(pages).transform).m42;
+    return shift < 0 && shift > -pages.parentElement.clientHeight;
+  });
+  await page.mouse.move(x, Math.max(1, y - 85), { steps: 8 });
+  await page.mouse.up();
+  await page.getByRole('textbox', { name: 'Поиск в SoundCloud' }).press('ArrowDown');
   await page.getByLabel('Поиск музыки').fill('tRaCk 999');
   await page.getByText('Track 999', { exact: true }).first().waitFor();
   await page.getByLabel('Поиск музыки').fill('');
@@ -239,12 +359,17 @@ try {
   );
   await page.locator('.sort-menu summary').click();
   await page.getByRole('button', { name: 'Недавно скачанные' }).click();
-  for (const status of ['available', 'unavailable', 'unliked'])
-    await page.locator(`.availability-${status}`).first().waitFor();
-  await page
-    .getByRole('button', { name: /^Слушать: .*Не проверен$/ })
-    .first()
-    .waitFor();
+  await page.getByRole('button', { name: 'Слушать: Track 1', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Слушать: Track 4', exact: true }).waitFor();
+  await page.locator('.availability-unavailable', { hasText: 'Удалён' }).first().waitFor();
+  await page.locator('.availability-unliked', { hasText: 'Нет в Likes' }).first().waitFor();
+  await expect(
+    page
+      .locator('.availability-available')
+      .count()
+      .then((n) => n === 0),
+    'Available tracks still show a status',
+  );
   await page.waitForFunction(() => document.querySelectorAll('.track-row').length > 0);
   await expect(
     page
@@ -312,10 +437,10 @@ try {
   await page.getByText('Скачано новых треков: 1').waitFor();
   await page.getByRole('button', { name: /Все Likes/ }).click();
   await page
-    .getByRole('button', { name: 'Track 1 скачан на сервер. Сохранить на это устройство' })
+    .getByRole('button', { name: 'Track 1 скачан на Honor. Сохранить на это устройство' })
     .click();
   await page.getByRole('button', { name: 'Удалить Track 1 с устройства' }).waitFor();
-  await page.getByRole('button', { name: /Слушать: Track 1\./ }).click();
+  await page.getByRole('button', { name: 'Слушать: Track 1', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('audio').currentTime > 0);
   await page.route(/\/api\/artists\/by-track\/1(?:\?|$)/, async (route) => {
     const response = await route.fetch();
@@ -374,7 +499,7 @@ try {
     'Artist queue did not include the next page',
   );
   await page.getByRole('button', { name: 'Назад' }).click();
-  await page.getByRole('button', { name: /Слушать: Track 1\./ }).click();
+  await page.getByRole('button', { name: 'Слушать: Track 1', exact: true }).click();
   await page.waitForFunction(
     () => document.querySelector('audio').getAttribute('src') === '/api/audio/1',
   );
@@ -424,7 +549,7 @@ try {
       !document.querySelector('audio').paused && document.querySelector('audio').currentTime >= 4,
   );
   await page.waitForTimeout(650);
-  await page.getByRole('button', { name: /(?:Слушать|Пауза): Track 1\./ }).click({ clickCount: 3 });
+  await page.getByRole('button', { name: /^(?:Слушать|Пауза): Track 1$/ }).click({ clickCount: 3 });
   await page.getByRole('heading', { name: 'Удалить трек?' }).waitFor();
   await page.getByRole('button', { name: 'Отмена', exact: true }).click();
   await page.locator('.now-playing .now-text').evaluate((el) => {
@@ -492,7 +617,7 @@ try {
     'Incoming card was remounted at the end of the swipe',
   );
   await page.waitForTimeout(450);
-  await page.getByRole('button', { name: /Слушать: Track 1\./ }).click();
+  await page.getByRole('button', { name: 'Слушать: Track 1', exact: true }).click();
   await page.getByRole('button', { name: 'Показать текущий трек в Likes' }).click();
   await page.locator('.track-row.jump-highlight').waitFor();
   await page.locator('.track-scroll').evaluate((element) => {
@@ -508,7 +633,7 @@ try {
     .first()
     .click();
   await page.getByText('Track 1', { exact: true }).first().waitFor();
-  await page.getByRole('button', { name: /Слушать: Track 1\. Доступен при сохранении/ }).click();
+  await page.getByRole('button', { name: 'Слушать: Track 1', exact: true }).click();
   await page.waitForFunction(() => {
     const audio = document.querySelector('audio');
     return audio && !audio.paused && audio.currentTime > 0;
@@ -603,7 +728,61 @@ try {
   await mobile.addInitScript(observePlayback);
   const phone = await mobile.newPage();
   await phone.goto(address);
-  await phone.getByRole('button', { name: /Слушать: Track 1\./ }).click();
+  const touch = await mobile.newCDPSession(phone);
+  const mobileField = await phone.locator('.search').boundingBox();
+  const searchInput = await phone.getByRole('textbox', { name: 'Поиск музыки' }).elementHandle();
+  const searchVisibility = await phone.evaluateHandle((input) => {
+    const field = input.closest('.search');
+    const check = { missingFrames: 0, stop: false };
+    function sample() {
+      const box = field.getBoundingClientRect();
+      const inView = [...field.querySelectorAll('.search-page span')].some((hint) => {
+        const rect = hint.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      });
+      if (!input.isConnected || !inView) check.missingFrames++;
+      if (!check.stop) requestAnimationFrame(sample);
+    }
+    sample();
+    return check;
+  }, searchInput);
+  // Short flicks stay on the current mode. Long pulls switch even after a pause.
+  for (const [distance, hold, name] of [
+    [14, 300, 'Поиск музыки'],
+    [38, 0, 'Поиск музыки'],
+    [75, 0, 'Поиск музыки'],
+    [80, 300, 'Поиск в SoundCloud'],
+    [90, 0, 'Поиск музыки'],
+    [-14, 0, 'Поиск музыки'],
+    [-Math.min(85, mobileField.y + mobileField.height / 2 - 1), 0, 'Поиск в SoundCloud'],
+    [-Math.min(85, mobileField.y + mobileField.height / 2 - 1), 0, 'Поиск музыки'],
+  ]) {
+    const x = mobileField.x + mobileField.width / 2;
+    const startY = mobileField.y + mobileField.height / 2;
+    await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x, y: startY }],
+    });
+    await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x, y: startY + distance }],
+    });
+    if (hold) await phone.waitForTimeout(hold);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await phone.getByRole('textbox', { name, exact: true }).waitFor();
+  }
+  await phone
+    .locator('.search-pages')
+    .evaluate((track) => Promise.all(track.getAnimations().map((animation) => animation.finished)));
+  const missingFrames = await searchVisibility.evaluate((check) => {
+    check.stop = true;
+    return check.missingFrames;
+  });
+  if (missingFrames)
+    throw new Error(`Search field or hint disappeared for ${missingFrames} frames`);
+  await searchInput.dispose();
+  await searchVisibility.dispose();
+  await phone.getByRole('button', { name: 'Слушать: Track 1', exact: true }).click();
   await phone.waitForFunction(() => document.querySelector('audio').currentTime > 0.2);
   await phone.locator('.player-artist').click();
   await phone.getByText('Artist track 16', { exact: true }).waitFor({ state: 'attached' });
@@ -614,7 +793,6 @@ try {
         window.artistTouchMoves.push(event.defaultPrevented);
     });
   });
-  const touch = await mobile.newCDPSession(phone);
   // Dispatch actual touch gestures so document-level preventDefault and native scrolling
   // are both exercised, rather than setting scrollTop programmatically.
   for (let i = 0; i < 7; i++) {

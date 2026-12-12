@@ -50,7 +50,7 @@ class ListeningEvent(BaseModel):
         return utc
 
 
-def listening_routes(archive):
+def listening_routes(archive, reads):
     router = APIRouter(prefix="/api/listening")
 
     @router.post("/events", status_code=201, responses={200: {}, 409: {}})
@@ -75,7 +75,11 @@ def listening_routes(archive):
     @router.get("/statistics")
     def statistics(days: Literal["7", "30", "90", "all"] = "30"):
         today = datetime.now(timezone.utc).date()
-        with archive.connect() as con:
-            return listening_statistics(con, days, today)
+
+        def build():
+            with archive.connect() as con:
+                return listening_statistics(con, days, today)
+
+        return reads.json(("listening", days, today), build)
 
     return router

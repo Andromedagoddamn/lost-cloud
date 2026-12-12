@@ -1,11 +1,9 @@
-# Backend
+# LostCloud backend
 
-See the [project quick start](../README.md) for running FastAPI and building
-the frontend. The backend uses one Uvicorn worker and stores SQLite, audio and
-artwork in the directory configured by `LOSTCLOUD_DATA`. Keep that directory
-private. Provider settings may contain sensitive authentication data in an
-older imported database.
+Python 3.11+, FastAPI, SQLite and yt-dlp. From the project root install with `python -m pip install -U -r backend/requirements.txt`, then run `uvicorn backend.app:app --host 127.0.0.1 --port 8000`. Set `LOSTCLOUD_DATA` to an absolute directory for persistent data. Build the frontend into `frontend/dist` before starting the server to serve it from the same origin. Run a single server worker so only one sync can run at once.
 
-Sync adds missing files and updates source availability. It does not delete
-previously saved tracks merely because they disappeared from Likes. The API
-and its browsers assume a trusted user; bind it to localhost by default.
+The profile URL selects `<profile>/likes`; an optional SoundCloud OAuth token uses yt-dlp's `username=oauth` and `password=<token>` login mechanism. Omit the token field when changing settings to preserve it; submit an empty string to clear it. SQLite stores the token locally in the data directory and API responses never return it. `connected` indicates that a profile is configured; it does not verify credentials. SoundCloud and yt-dlp may change their APIs; update yt-dlp if extraction breaks.
+
+Each sync enumerates likes and downloads tracks that are not already on disk. Playlist likes are skipped. Removed likes and downloads are retained. Failures are recorded for retry on the next sync. Only after a complete enumeration, tracks missing from Likes are probed individually: reachable tracks are marked `unliked`, explicit HTTP 404/410 as `unavailable`, and ambiguous errors as `unknown`. A track successfully downloaded in the current sync is `available`; existing files are marked `unknown` until checked rather than assuming their source remains available. No missing track or file is deleted. Artwork is cached when provided by SoundCloud. Run tests from the project root with `python -m pytest backend/tests` after installing `backend/requirements-test.txt`.
+
+References: [yt-dlp Python embedding](https://github.com/yt-dlp/yt-dlp#embedding-yt-dlp) and [SoundCloud extractor login](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/soundcloud.py).

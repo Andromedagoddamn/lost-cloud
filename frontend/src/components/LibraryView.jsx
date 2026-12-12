@@ -15,6 +15,12 @@ export default function LibraryView({
   setView,
   query,
   setQuery,
+  searchMode,
+  setSearchMode,
+  search,
+  libraryIds,
+  savingId,
+  onSaveToLibrary,
   sort,
   setSort,
   visibleTracks,
@@ -39,6 +45,7 @@ export default function LibraryView({
   const { current, playAt, playing, elapsed, eqEnabled, audio, audioAnalysis } = player;
   const isHistory = view === 'history';
   const isOffline = view === 'offline';
+  const isSearch = searchMode === 'soundcloud';
   const pageContent = useRef(null);
   const previousView = useRef(view);
   useLayoutEffect(() => {
@@ -65,6 +72,12 @@ export default function LibraryView({
       <LibraryToolbar
         query={query}
         setQuery={setQuery}
+        searchMode={searchMode}
+        onSearchSubmit={search.submit}
+        setSearchMode={(mode) => {
+          setView('library');
+          setSearchMode(mode);
+        }}
         status={status}
         serverError={serverError}
         current={current}
@@ -90,7 +103,9 @@ export default function LibraryView({
       >
         <div>
           <p>
-            {isHistory ? (
+            {isSearch ? (
+              'Поиск по всему SoundCloud'
+            ) : isHistory ? (
               'Твои синхронизации'
             ) : isOffline ? (
               <>
@@ -113,7 +128,7 @@ export default function LibraryView({
             )}
           </p>
         </div>
-        {!isHistory && (
+        {!isHistory && !isSearch && (
           <div className="toolbar heading-sort">
             <div className="filter-actions">
               <SortMenu value={sort} onChange={setSort} />
@@ -134,11 +149,83 @@ export default function LibraryView({
               ))}
           </div>
         )}
-        {isHistory ? (
+        {isSearch ? (
+          <div className="soundcloud-results">
+            {search.error && !search.tracks.length ? (
+              <div className="empty compact" role="alert">
+                <h3>Не удалось найти треки</h3>
+                <p>{search.error}</p>
+                <button className="secondary" onClick={search.loadMore}>
+                  Повторить
+                </button>
+              </div>
+            ) : search.tracks.length ? (
+              <>
+                <TrackList
+                  tracks={search.tracks}
+                  libraryIds={libraryIds}
+                  savingId={savingId}
+                  onSaveToLibrary={onSaveToLibrary}
+                  offlineIds={offlineIds}
+                  offlineReady={offlineReady}
+                  busyId={busyId}
+                  currentId={current?.id}
+                  downloadingId={null}
+                  recentlyDownloaded={recentlyDownloaded}
+                  playing={playing}
+                  elapsed={elapsed}
+                  audio={audio}
+                  audioAnalysis={audioAnalysis}
+                  onPlay={(index) => {
+                    if (String(current?.id) === String(search.tracks[index]?.id))
+                      player.togglePlay();
+                    else player.startTrack(search.tracks, index);
+                  }}
+                  onDownload={toggleOffline}
+                  onScrollNearEnd={search.loadMore}
+                />
+                {search.error && (
+                  <div className="search-message" role="alert">
+                    {search.error} <button onClick={search.loadMore}>Повторить</button>
+                  </div>
+                )}
+                {search.nextOffset !== null && !search.loading && !search.error && (
+                  <button className="search-more" onClick={search.loadMore}>
+                    Показать ещё
+                  </button>
+                )}
+              </>
+            ) : search.loading ? (
+              <div className="empty compact" role="status">
+                Ищем в SoundCloud…
+              </div>
+            ) : query.trim() ? (
+              <div className="empty compact">
+                <h3>Ничего не найдено</h3>
+                <p>Попробуй другой запрос.</p>
+              </div>
+            ) : (
+              <div className="empty compact">
+                <h3>Поиск по SoundCloud</h3>
+                <p>Введи название трека или имя исполнителя.</p>
+              </div>
+            )}
+            {search.loading && search.tracks.length > 0 && (
+              <div className="search-message" role="status">
+                Загружаем ещё треки…
+              </div>
+            )}
+          </div>
+        ) : isHistory ? (
           <HistoryView history={history} loading={historyLoading} />
         ) : (
           <>
-            {view === 'library' && !status?.profile_url && !serverError && !loading ? (
+            {view === 'library' &&
+            !total &&
+            !libraryIds.size &&
+            !status?.profile_url &&
+            !serverError &&
+            !loading ? (
               <div className="empty">
                 <div className="empty-icon">
                   <Music2 size={23} />
@@ -186,7 +273,7 @@ export default function LibraryView({
                     : isOffline
                       ? 'Сохрани треки из коллекции, чтобы слушать их без сервера.'
                       : serverError
-                        ? 'Проверь соединение с сервера или открой треки на устройстве.'
+                        ? 'Проверь соединение с Honor или открой треки на устройстве.'
                         : 'Запусти синхронизацию, чтобы загрузить свои Likes.'}
                 </p>
               </div>

@@ -50,9 +50,12 @@ export function useLibraryData(view, deferredQuery, setActionError) {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const historyLoaded = useRef(false);
+  const statusRequest = useRef(0);
   const loadStatus = useCallback(async () => {
+    const id = ++statusRequest.current;
     try {
       const next = await request('/api/status');
+      if (id !== statusRequest.current) return;
       setStatus(next);
       setServerError('');
       const previous = previousStatus.current;
@@ -67,7 +70,8 @@ export function useLibraryData(view, deferredQuery, setActionError) {
         setRefresh((n) => n + 1);
       previousStatus.current = next;
     } catch {
-      setServerError('Нет связи с сервером');
+      if (id !== statusRequest.current) return;
+      setServerError('Нет связи с сервером Honor');
       setStatus((previous) => (previous ? { ...previous, connected: false } : null));
     }
   }, []);
@@ -76,6 +80,28 @@ export function useLibraryData(view, deferredQuery, setActionError) {
     const timer = setInterval(loadStatus, 5000);
     return () => clearInterval(timer);
   }, [loadStatus]);
+  const activeRunId = status?.active_run_id;
+  useEffect(() => {
+    if (!activeRunId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function watch() {
+      while (!signal.aborted) {
+        const result = await request(`/api/sync/${activeRunId}/completion`, {
+          signal,
+          cache: 'no-store',
+        });
+        if (signal.aborted || !result.observed) return;
+        if (result.finished) {
+          await loadStatus();
+          return;
+        }
+      }
+    }
+    // Periodic status checks also cover reconnections and older servers.
+    watch().catch(() => {});
+    return () => controller.abort();
+  }, [activeRunId, loadStatus]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;

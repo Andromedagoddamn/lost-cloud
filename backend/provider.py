@@ -313,3 +313,38 @@ def like_track(track_id, token, cookie=None):
     if not response.ok:
         raise ProviderError(f"SoundCloud отклонил лайк (HTTP {response.status_code}).")
     return user_id
+
+
+def search_tracks(query, offset, limit):
+    """Search public tracks using a fixed SoundCloud API endpoint."""
+    opts, logger = options(None)
+    with YoutubeDL(opts) as ydl:
+        ie = SoundcloudUserIE(ydl)
+        ie._HEADERS = {}
+        ie.initialize()
+        page = ie._call_api(ie._API_V2_BASE + 'search/tracks', 'search',
+                            query={'q': query, 'offset': offset, 'limit': limit,
+                                   'linked_partitioning': '1'}, headers=ie._HEADERS)
+        logger.check_token()
+    if not isinstance(page, dict) or not isinstance(page.get('collection'), list):
+        raise ProviderError('Некорректный ответ SoundCloud.')
+    items = []
+    for item in page['collection']:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get('id', ''))
+        url = item.get('permalink_url')
+        if not ident.isdigit() or not isinstance(url, str):
+            continue
+        parsed = urlparse(url)
+        if parsed.scheme != 'https' or parsed.hostname not in ('soundcloud.com', 'www.soundcloud.com') or parsed.username or parsed.password or parsed.port:
+            continue
+        user = item.get('user') if isinstance(item.get('user'), dict) else {}
+        duration = item.get('duration')
+        items.append({'id': ident, 'title': item.get('title') or 'Без названия',
+                      'artist': user.get('username') or 'Неизвестный исполнитель',
+                      'duration': duration / 1000 if isinstance(duration, (int, float)) and duration >= 0 else None,
+                      'artwork_url': item.get('artwork_url') or user.get('avatar_url'),
+                      'permalink_url': url,
+                      'released_at': unified_timestamp(item.get('release_date')) or unified_timestamp(item.get('published_at')) or unified_timestamp(item.get('created_at'))})
+    return items, bool(page.get('next_href'))

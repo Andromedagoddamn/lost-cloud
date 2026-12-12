@@ -8,7 +8,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from ..equalizer import EqualizedAudio, WarmupBusy, parse_gains
-from ..media import MediaFiles
 
 
 @lru_cache(maxsize=64)
@@ -34,10 +33,9 @@ def amplitude_envelope(path, mtime_ns):
     )
 
 
-def media_routes(archive, provider_module):
+def media_routes(archive, media):
     router = APIRouter()
     equalizer = EqualizedAudio(archive.data / "equalized-audio")
-    media = MediaFiles(archive, provider_module)
 
     @router.get("/api/audio/{track_id}")
     @router.head("/api/audio/{track_id}", include_in_schema=False)
@@ -64,7 +62,7 @@ def media_routes(archive, provider_module):
                 except WarmupBusy as exc:
                     raise HTTPException(503, "Предзагрузка занята.") from exc
                 except (OSError, subprocess.SubprocessError) as exc:
-                    raise HTTPException(503, "Не удалось обработать трек на сервере.") from exc
+                    raise HTTPException(503, "Не удалось обработать трек на Honor.") from exc
                 return FileResponse(
                     path, media_type="audio/mp4", headers={"Cache-Control": "no-cache"}
                 )

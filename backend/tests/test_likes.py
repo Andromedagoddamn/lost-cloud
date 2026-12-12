@@ -1,4 +1,4 @@
-from backend.likes import save_likes_order
+from backend.likes import merge_order, save_likes_order
 from backend.storage import Archive
 
 
@@ -12,6 +12,13 @@ def add_tracks(con, ids):
         VALUES (?, 'Test', 'Artist', 'https://soundcloud.com/a/test', '2026-11-20')""",
         [(ident,) for ident in ids],
     )
+
+
+def test_like_order_keeps_anchor_when_known_dates_conflict():
+    current = ["a", "b", "c"]
+    previous = ["a", "conflict", "b", "tie", "c"]
+    dates = {"a": "08", "conflict": "09", "b": "10", "tie": "08", "c": "08"}
+    assert merge_order(current, previous, dates) == previous
 
 
 def test_likes_dates_and_order_survive_a_track_disappearing_and_a_neighbor_being_reliked(tmp_path):

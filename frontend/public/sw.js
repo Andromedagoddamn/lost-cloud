@@ -19,6 +19,12 @@ async function storeShell(response) {
   const cache = await caches.open(SHELL_CACHE);
   await Promise.all(
     Array.from(assets, async (url) => {
+      // Vite includes the content hash in production bundle names.
+      if (
+        /^\/assets\/[^/]+-[\w-]{8}\.(?:js|css)$/.test(new URL(url).pathname) &&
+        (await cache.match(url))
+      )
+        return;
       const asset = await fetch(url, { cache: 'no-store' });
       if (!asset.ok) throw new Error('App asset unavailable');
       await cache.put(url, asset);

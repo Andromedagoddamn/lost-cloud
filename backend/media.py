@@ -1,6 +1,7 @@
 """Locate and cache audio and artwork for archived and artist tracks."""
 
-from threading import Lock
+from threading import Lock, Semaphore
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 
@@ -15,8 +16,14 @@ class MediaFiles:
         self.artist_audio.mkdir(exist_ok=True)
         self.artist_artwork = archive.data / "artist-artwork"
         self.artist_artwork.mkdir(exist_ok=True)
-        self.download_lock = Lock()
-        self.artwork_lock = Lock()
+        self.lock = Lock()
+        self.pending = WeakValueDictionary()
+        self.audio_slots = Semaphore(2)
+        self.artwork_slots = Semaphore(4)
+
+    def media_lock(self, kind, track_id):
+        with self.lock:
+            return self.pending.setdefault((kind, track_id), Lock())
 
     def audio_path(self, track_id, allow_download=True):
         with self.archive.connect() as con:
@@ -36,7 +43,7 @@ class MediaFiles:
             raise HTTPException(404, "Аудиофайл ещё не загружен.")
 
         # Artist tracks are fetched on first play and kept outside the Likes archive.
-        with self.download_lock:
+        with self.media_lock("audio", track_id):
             with self.archive.connect() as con:
                 remote = con.execute(
                     "SELECT * FROM artist_tracks WHERE id=?", (track_id,)
@@ -47,9 +54,8 @@ class MediaFiles:
             if path:
                 return path
             try:
-                name, _ = self.provider.download(
-                    dict(remote), None, self.artist_audio
-                )
+                with self.audio_slots:
+                    name, _ = self.provider.download(dict(remote), None, self.artist_audio)
                 path = safe_file(self.artist_audio, name)
                 if not path:
                     raise ValueError("Missing audio file")
@@ -75,15 +81,16 @@ class MediaFiles:
             and track_id.isascii()
             and track_id.isdigit()
         ):
-            with self.artwork_lock:
+            with self.media_lock("artwork", track_id):
                 for ext in ("jpg", "png", "webp"):
                     path = safe_file(self.artist_artwork, f"{track_id}.{ext}")
                     if path:
                         break
                 if path is None:
-                    name = self.provider.artwork(
-                        remote["artwork_url"], track_id, self.artist_artwork
-                    )
+                    with self.artwork_slots:
+                        name = self.provider.artwork(
+                            remote["artwork_url"], track_id, self.artist_artwork
+                        )
                     path = safe_file(self.artist_artwork, name)
         if path is None:
             raise HTTPException(404, "Обложка не найдена.")

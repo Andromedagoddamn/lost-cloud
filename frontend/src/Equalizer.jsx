@@ -93,7 +93,7 @@ export default function Equalizer({
           </button>
         </header>
         {nativeEqualizer && (
-          <p>Сервер обрабатывает трек для воспроизведения с эквалайзером, в том числе в фоне.</p>
+          <p>Honor обрабатывает трек для воспроизведения с эквалайзером, в том числе в фоне.</p>
         )}
         <div className="eq-tools">
           <div className="eq-preset">

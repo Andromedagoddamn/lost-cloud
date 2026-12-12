@@ -1,8 +1,11 @@
 """Background synchronization; never removes archived tracks automatically."""
 
 import re
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from itertools import islice
 from threading import Lock, Thread
+from time import monotonic
 
 from fastapi import HTTPException
 
@@ -10,12 +13,47 @@ from . import provider
 from .likes import save_likes_order
 from .storage import config, now, safe_file
 
+TRACK_BATCH_SIZE = 2048
+PROBE_BATCH_SIZE = 64
+PROBE_WORKERS = 8
+ARCHIVE_TRACK = """INSERT INTO tracks (id,title,artist,duration,artwork_source,permalink_url,added_at,liked_at)
+    VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
+    artist=CASE WHEN excluded.artist='Неизвестный исполнитель' THEN tracks.artist ELSE excluded.artist END,
+    duration=COALESCE(excluded.duration, tracks.duration),
+    artwork_source=COALESCE(excluded.artwork_source, tracks.artwork_source),
+    permalink_url=excluded.permalink_url, local_only=0, availability=?"""
+RECORD_TRACK = "INSERT OR REPLACE INTO run_tracks VALUES (?,?,?,?,?,?)"
+
+
+def archive_values(ident, track, availability):
+    return (
+        ident,
+        track["title"],
+        track["artist"],
+        track.get("duration"),
+        track.get("artwork_source"),
+        track["permalink_url"],
+        now(),
+        track.get("liked_at"),
+        availability,
+    )
+
+
+def record_existing(con, pending):
+    con.executemany(ARCHIVE_TRACK, (values for values, _ in pending))
+    con.executemany(RECORD_TRACK, (outcome for _, outcome in pending))
+
+
+def complete(con, run_id):
+    con.execute("UPDATE runs SET status='completed', finished_at=? WHERE id=?", (now(), run_id))
+
 
 class SyncService:
     def __init__(self, archive, provider_module):
         self.archive = archive
         self.provider = provider_module
         self.lock = Lock()
+        self.completion = None
 
     @contextmanager
     def while_idle(self, conflict_message):
@@ -39,44 +77,85 @@ class SyncService:
                     "INSERT INTO runs (started_at,status) VALUES (?, 'running')", (started,)
                 )
                 run_id = cursor.lastrowid
-            Thread(
+            done = Future()
+            self.completion = (run_id, done)
+            worker = Thread(
                 target=self.run,
-                args=(run_id, cfg["profile_url"], None),
+                args=(run_id, cfg["profile_url"], None, done),
                 daemon=True,
-            ).start()
+            )
+            try:
+                worker.start()
+            except RuntimeError:
+                with self.archive.connect() as con:
+                    con.execute("UPDATE runs SET status='failed', finished_at=?, error=? WHERE id=?",
+                                (now(), "Не удалось запустить синхронизацию.", run_id))
+                done.set_result(None)
+                raise
         except BaseException:
             self.lock.release()
             raise
         return {"id": run_id, "started_at": started, "status": "running"}
 
-    def run(self, run_id, profile_url, token):
+    def run(self, run_id, profile_url, token, done=None):
         db = self.archive.connect
         provider_module = self.provider
         try:
             seen = set()
             likes = []
-            for track in provider_module.likes(profile_url, token):
-                ident = str(track.get("id", ""))
-                if not re.fullmatch(r"\d+", ident) or ident in seen:
-                    continue
-                seen.add(ident)
-                likes.append(
-                    {
-                        "id": ident,
-                        "liked_at": track.get("liked_at"),
-                        "released_at": track.get("released_at"),
-                    }
-                )
-                self.archive_track(run_id, track, token)
-            # Publish only after the upstream listing was fully traversed.
             with db() as con:
-                con.execute("BEGIN IMMEDIATE")
-                save_likes_order(con, likes)
-            self.probe_missing(run_id, seen, token)
-            with db() as con:
-                con.execute(
-                    "UPDATE runs SET status='completed', finished_at=? WHERE id=?", (now(), run_id)
-                )
+                archived = {
+                    ident: (audio_file, artwork_file)
+                    for ident, audio_file, artwork_file in con.execute(
+                        """SELECT id, audio_file, artwork_file FROM tracks
+                           WHERE NOT EXISTS (SELECT 1 FROM deleted_tracks WHERE id=tracks.id)"""
+                    )
+                }
+            audio, artwork = self.archive.audio_files, self.archive.artwork_files
+            audio_files, artwork_files = audio.snapshot(), artwork.snapshot()
+            inventory_expires = monotonic() + 0.1
+            pending = []
+
+            try:
+                for track in provider_module.likes(profile_url, token):
+                    ident = str(track.get("id", ""))
+                    if not re.fullmatch(r"\d+", ident) or ident in seen:
+                        continue
+                    seen.add(ident)
+                    likes.append(
+                        {
+                            "id": ident,
+                            "liked_at": track.get("liked_at"),
+                            "released_at": track.get("released_at"),
+                        }
+                    )
+                    files = archived.get(ident)
+                    # Bound how long a streaming listing uses one filesystem view.
+                    timestamp = monotonic()
+                    if files and timestamp >= inventory_expires:
+                        audio_files, artwork_files = audio.snapshot(), artwork.snapshot()
+                        inventory_expires = timestamp + 0.1
+                    if (
+                        files
+                        and audio_files.contains(files[0])
+                        and artwork_files.contains(files[1])
+                    ):
+                        pending.append(
+                            (
+                                archive_values(ident, track, "available"),
+                                (run_id, ident, track["title"], track["artist"], "existing", None),
+                            )
+                        )
+                        if len(pending) == TRACK_BATCH_SIZE:
+                            self.flush_existing(pending)
+                    else:
+                        self.flush_existing(pending)
+                        self.archive_track(run_id, track, token)
+                self.finish(run_id, seen, likes, pending, token)
+            except Exception:
+                # Preserve the prefix already returned if the upstream listing fails.
+                self.flush_existing(pending)
+                raise
         except Exception as exc:
             error = (
                 str(exc)
@@ -90,6 +169,15 @@ class SyncService:
                 )
         finally:
             self.lock.release()
+            if done is not None:
+                done.set_result(None)
+
+    def flush_existing(self, pending):
+        if pending:
+            rows = pending[:]
+            pending.clear()
+            with self.archive.connect() as con:
+                record_existing(con, rows)
 
     def archive_track(self, run_id, track, token):
         db = self.archive.connect
@@ -100,25 +188,12 @@ class SyncService:
             if con.execute("SELECT 1 FROM deleted_tracks WHERE id=?", (ident,)).fetchone():
                 return
             old = con.execute("SELECT * FROM tracks WHERE id=?", (ident,)).fetchone()
+            existing_audio = old and safe_file(audio, old["audio_file"])
             con.execute(
-                """INSERT INTO tracks (id,title,artist,duration,artwork_source,permalink_url,added_at,liked_at)
-                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
-                artist=CASE WHEN excluded.artist='Неизвестный исполнитель' THEN tracks.artist ELSE excluded.artist END,
-                duration=COALESCE(excluded.duration, tracks.duration),
-                artwork_source=COALESCE(excluded.artwork_source, tracks.artwork_source),
-                permalink_url=excluded.permalink_url, availability='unknown' """,
-                (
-                    ident,
-                    track["title"],
-                    track["artist"],
-                    track.get("duration"),
-                    track.get("artwork_source"),
-                    track["permalink_url"],
-                    now(),
-                    track.get("liked_at"),
-                ),
+                ARCHIVE_TRACK,
+                archive_values(ident, track, "available" if existing_audio else "unknown"),
             )
-        if old and safe_file(audio, old["audio_file"]):
+        if existing_audio:
             result, error = "existing", None
         else:
             result, error = self.download_audio(ident, track, token)
@@ -132,7 +207,7 @@ class SyncService:
                 pass
         with db() as con:
             con.execute(
-                "INSERT OR REPLACE INTO run_tracks VALUES (?,?,?,?,?,?)",
+                RECORD_TRACK,
                 (run_id, ident, track["title"], track["artist"], result, error),
             )
 
@@ -164,29 +239,56 @@ class SyncService:
         except Exception:
             return "failed", "Не удалось скачать трек."
 
-    def probe_missing(self, run_id, seen, token):
+    def finish(self, run_id, seen, likes, pending, token):
         db = self.archive.connect
         provider_module = self.provider
         with db() as con:
             prior = [
                 dict(row)
                 for row in con.execute(
-                    "SELECT * FROM tracks WHERE permalink_url NOT LIKE '%/sets/%'"
-                ).fetchall()
+                    "SELECT * FROM tracks WHERE local_only=0 AND permalink_url NOT LIKE '%/sets/%'"
+                )
                 if row["id"] not in seen
             ]
-        for track in prior:
+
+        def probe(track):
             try:
                 availability = provider_module.probe(track, token)
-                if availability not in ("unliked", "unavailable", "unknown"):
-                    availability = "unknown"
             except Exception:
-                availability = "unknown"
+                return "unknown"
+            return (
+                availability if availability in ("unliked", "unavailable", "unknown") else "unknown"
+            )
+
+        # Map preserves insertion order for sync history, even if requests finish out of order.
+        with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:
+            tracks = iter(prior)
+            batch = list(islice(tracks, PROBE_BATCH_SIZE))
+            outcomes = pool.map(probe, batch)
+            # Publish order only after a full upstream listing. Probes can run during this commit.
             with db() as con:
-                con.execute(
-                    "UPDATE tracks SET availability=? WHERE id=?", (availability, track["id"])
-                )
-                con.execute(
-                    "INSERT OR REPLACE INTO run_tracks VALUES (?,?,?,?,?,?)",
-                    (run_id, track["id"], track["title"], track["artist"], availability, None),
-                )
+                con.execute("BEGIN IMMEDIATE")
+                record_existing(con, pending)
+                save_likes_order(con, likes)
+                if not batch:
+                    complete(con, run_id)
+            pending.clear()
+
+            while batch:
+                results = list(zip(batch, outcomes))
+                batch = list(islice(tracks, PROBE_BATCH_SIZE))
+                outcomes = pool.map(probe, batch)
+                with db() as con:
+                    con.executemany(
+                        "UPDATE tracks SET availability=? WHERE id=?",
+                        ((status, track["id"]) for track, status in results),
+                    )
+                    con.executemany(
+                        RECORD_TRACK,
+                        (
+                            (run_id, track["id"], track["title"], track["artist"], status, None)
+                            for track, status in results
+                        ),
+                    )
+                    if not batch:
+                        complete(con, run_id)

@@ -3,6 +3,7 @@ import time
 from pathlib import Path
 from threading import Event
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -114,6 +115,47 @@ def test_explicit_delete_removes_files_and_prevents_redownload(tmp_path):
     assert (tmp_path / "audio/102.mp3").exists()
 
 
+def test_catalog_snapshot_refreshes_for_database_and_file_changes(tmp_path):
+    snapshot = "/api/tracks/snapshot"
+    with TestClient(create_app(tmp_path)) as client:
+        (tmp_path / "audio/10.mp3").write_bytes(b"audio")
+        (tmp_path / "artwork/10.png").write_bytes(b"artwork")
+        with sqlite3.connect(tmp_path / "lostcloud.sqlite3") as con:
+            con.executemany(
+                """INSERT INTO tracks (id, title, artist, permalink_url, audio_file,
+                                       artwork_file, added_at) VALUES (?, ?, 'Artist', ?, ?, ?, '2026')""",
+                [
+                    ("10", "50%_mix", "https://soundcloud.com/a/one", "10.mp3", "10.png"),
+                    ("2", "Artist mix", "https://soundcloud.com/a/two", None, None),
+                    ("3", "Set", "https://soundcloud.com/a/sets/three", None, None),
+                ],
+            )
+        full = client.get(snapshot)
+        assert full.headers["content-encoding"] == "gzip"
+        assert full.json() == client.get("/api/tracks").json()
+        assert [item["id"] for item in full.json()["items"]] == ["2", "10"]
+        assert client.get("/api/tracks?q=%25_").json()["total"] == 1
+        assert client.get("/api/status").json()["downloaded_tracks"] == 1
+
+        conditional = {"If-None-Match": full.headers["etag"], "Accept-Encoding": "gzip;q=0"}
+        cached = client.get(snapshot, headers=conditional)
+        assert cached.status_code == 304 and not cached.content
+
+        with sqlite3.connect(tmp_path / "lostcloud.sqlite3") as con:
+            con.execute("UPDATE tracks SET title='Edited' WHERE id='10'")
+        changed = client.get(snapshot, headers=conditional)
+        assert changed.status_code == 200 and "content-encoding" not in changed.headers
+        assert changed.json()["items"][1]["title"] == "Edited"
+
+        (tmp_path / "audio/10.mp3").unlink()
+        (tmp_path / "artwork/10.png").unlink()
+        refreshed = client.get(snapshot, headers={"If-None-Match": changed.headers["etag"]})
+        assert refreshed.status_code == 200
+        assert not refreshed.json()["items"][1]["downloaded"]
+        assert refreshed.json()["items"][1]["artwork_url"] is None
+        assert client.get("/api/status").json()["downloaded_tracks"] == 0
+
+
 def test_sync_retry_deduplicate_and_serve_range(tmp_path):
     FakeProvider.attempts = []
     FakeProvider.fail = True
@@ -156,6 +198,27 @@ def test_sync_retry_deduplicate_and_serve_range(tmp_path):
         assert client.get("/api/tracks").json()["total"] == 2
     finally:
         FakeProvider.entries = original_entries
+
+
+@pytest.mark.parametrize("prior", ["available", "unliked", "unavailable", "unknown"])
+def test_resync_restores_availability_for_archived_audio(tmp_path, prior):
+    class Provider(FakeProvider):
+        entries = FakeProvider.entries[:1]
+        attempts = []
+
+    client = TestClient(create_app(tmp_path, Provider))
+    client.put("/api/settings", json={"profile_url": "https://soundcloud.com/a"})
+    assert client.post("/api/sync").status_code == 200
+    wait(client)
+    assert (tmp_path / "audio/101.mp3").is_file()
+    with sqlite3.connect(tmp_path / "lostcloud.sqlite3") as con:
+        con.execute("UPDATE tracks SET availability=? WHERE id='101'", (prior,))
+
+    assert client.post("/api/sync").status_code == 200
+    wait(client)
+    assert client.get("/api/sync/history").json()["items"][0]["tracks"][0]["status"] == "existing"
+    assert client.get("/api/tracks").json()["items"][0]["availability"] == "available"
+    assert Provider.attempts == ["101"]
 
 
 def test_settings_validation_and_token_preservation(tmp_path):
@@ -215,6 +278,34 @@ def test_sync_lock_keeps_status_responsive(tmp_path):
         wait(client)
 
 
+def test_sync_completion_notifies_observers_after_commit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = Event(), Event()
+
+    class Slow(FakeProvider):
+        @classmethod
+        def likes(cls, profile, token):
+            entered.set()
+            assert release.wait(5)
+            raise ProviderError("Listing failed")
+
+    with TestClient(create_app(tmp_path, Slow)) as client, ThreadPoolExecutor(2) as pool:
+        client.put("/api/settings", json={"profile_url": "https://soundcloud.com/test"})
+        run = client.post("/api/sync").json()["id"]
+        try:
+            assert entered.wait(3)
+            assert client.get("/api/status").json()["active_run_id"] == run
+            assert client.get(f"/api/sync/{run + 1}/completion").json() == {"observed": False}
+            pending = [pool.submit(client.get, f"/api/sync/{run}/completion") for _ in range(2)]
+        finally:
+            release.set()
+        for request in pending:
+            assert request.result(3).json() == {"observed": True, "finished": True}
+        status = client.get("/api/status").json()
+        assert status["active_run_id"] is None and status["error"] == "Listing failed"
+
+
 def test_invalid_token_does_not_leak_or_block_the_library(tmp_path):
     class Invalid(FakeProvider):
         @classmethod
@@ -266,7 +357,9 @@ def test_missing_tracks_checked_only_after_complete_listing_and_files_preserved(
     client.post("/api/sync")
     wait(client)
     assert Changes.probe_calls == []
-    assert client.get("/api/sync/history").json()["items"][0]["status"] == "failed"
+    partial = client.get("/api/sync/history").json()["items"][0]
+    assert partial["status"] == "failed"
+    assert [(item["id"], item["status"]) for item in partial["tracks"]] == [("101", "existing")]
     Changes.mode = "empty"
     client.post("/api/sync")
     wait(client)

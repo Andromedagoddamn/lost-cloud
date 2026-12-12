@@ -2,7 +2,9 @@
 
 import re
 import time
+from collections import OrderedDict
 from threading import Lock
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -12,9 +14,18 @@ from ..storage import now, safe_file
 
 def artist_routes(archive, service):
     router = APIRouter()
-    cache = {}
+    profiles = OrderedDict()
     lock = Lock()
-    artist_locks = {}
+    artist_locks = WeakValueDictionary()
+
+    def cached_profile(url):
+        with lock:
+            timestamp = time.monotonic()
+            for artist_id, (expires, urls, profile) in reversed(profiles.items()):
+                if expires > timestamp and url in urls:
+                    profiles.move_to_end(artist_id)
+                    return profile
+        return None
 
     @router.get('/api/artists/by-track/{track_id}')
     def artist_by_track(track_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
@@ -29,17 +40,38 @@ def artist_routes(archive, service):
                 artist_lock = artist_locks.setdefault(row['permalink_url'], Lock())
             # A slow SoundCloud response for one artist must not block another.
             with artist_lock:
-                entry = cache.get(row['permalink_url'])
-                if not entry or time.monotonic() - entry[0] > 300:
-                    artist, items = service.provider.artist_tracks(row['permalink_url'], None)
-                    entry = (time.monotonic(), artist, items)
-                    cache[row['permalink_url']] = entry
-                _, artist, items = entry
+                url = row['permalink_url']
+                profile = cached_profile(url)
+                if profile is None:
+                    artist, items = service.provider.artist_tracks(url, None)
+                    with archive.connect() as con:
+                        con.executemany("""
+                            INSERT INTO artist_tracks
+                                (id,title,artist,duration,artwork_url,permalink_url,released_at)
+                            VALUES (:id,:title,:artist,:duration,:artwork_url,:permalink_url,:released_at)
+                            ON CONFLICT(id) DO UPDATE SET title=excluded.title, artist=excluded.artist,
+                                duration=excluded.duration, artwork_url=excluded.artwork_url,
+                                permalink_url=excluded.permalink_url, released_at=excluded.released_at
+                        """, items)
+                    profile = artist, items
+                    urls = {item['permalink_url'] for item in items}
+                    urls.add(url)
+                    with lock:
+                        profiles[artist['id']] = (time.monotonic() + 300, urls, profile)
+                        profiles.move_to_end(artist['id'])
+                        if len(profiles) > 32:
+                            profiles.popitem(last=False)
+                artist, items = profile
+            page_items = items[offset:offset + limit]
             with archive.connect() as con:
-                con.executemany('INSERT INTO artist_tracks (id,title,artist,duration,artwork_url,permalink_url,released_at) VALUES (:id,:title,:artist,:duration,:artwork_url,:permalink_url,:released_at) ON CONFLICT(id) DO UPDATE SET title=excluded.title, artist=excluded.artist, duration=excluded.duration, artwork_url=excluded.artwork_url, permalink_url=excluded.permalink_url, released_at=excluded.released_at', items)
-                archived = {row['id']: row for row in con.execute('SELECT id, audio_file, artwork_file, availability, liked_at, likes_position FROM tracks')}
+                rows = con.execute(
+                    f"SELECT id, audio_file, artwork_file, availability, liked_at, likes_position "
+                    f"FROM tracks WHERE id IN ({','.join('?' for _ in page_items)})",
+                    [item['id'] for item in page_items],
+                ) if page_items else ()
+                archived = {row['id']: row for row in rows}
             page = []
-            for item in items[offset:offset + limit]:
+            for item in page_items:
                 existing = archived.get(item['id'])
                 liked = bool(existing and existing['availability'] not in ('unliked', 'unavailable') and (existing['liked_at'] or existing['likes_position'] is not None))
                 page.append({**item, 'liked': liked, 'downloaded': bool(existing and safe_file(archive.audio, existing['audio_file'])), 'availability': existing['availability'] if existing else 'unknown', 'artwork_url': f"/api/artwork/{item['id']}" if item['artwork_url'] or (existing and safe_file(archive.artwork, existing['artwork_file'])) else None})

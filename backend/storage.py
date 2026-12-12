@@ -3,8 +3,10 @@
 import os
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 
 from .schema import initialize_schema
 
@@ -24,6 +26,48 @@ def safe_file(folder, filename):
     return target if target.parent == folder.resolve() and target.is_file() else None
 
 
+@dataclass(frozen=True)
+class DirectoryFiles:
+    folder: Path
+    revision: tuple | None
+    regular: frozenset
+    symlinks: frozenset
+
+    def contains(self, filename):
+        if filename in self.regular:
+            return True
+        return filename in self.symlinks and bool(safe_file(self.folder, filename))
+
+
+class MediaDirectory:
+    """Index directory entries once per metadata change, without a stat per file."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = Lock()
+        self.files = DirectoryFiles(path, None, frozenset(), frozenset())
+
+    def snapshot(self):
+        with self.lock:
+            try:
+                info = self.path.stat()
+                revision = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+                if self.files.revision != revision:
+                    regular, symlinks = set(), set()
+                    with os.scandir(self.path) as entries:
+                        for entry in entries:
+                            if entry.is_file(follow_symlinks=False):
+                                regular.add(entry.name)
+                            elif entry.is_symlink():
+                                symlinks.add(entry.name)
+                    self.files = DirectoryFiles(
+                        self.path, revision, frozenset(regular), frozenset(symlinks)
+                    )
+            except (FileNotFoundError, NotADirectoryError):
+                self.files = DirectoryFiles(self.path, None, frozenset(), frozenset())
+            return self.files
+
+
 @contextmanager
 def connect_database(path, *, row_factory=None):
     connection = sqlite3.connect(path, timeout=30)
@@ -40,6 +84,8 @@ class Archive:
         self.data = Path(data_dir or os.environ.get("LOSTCLOUD_DATA", "./data")).resolve()
         self.audio = self.data / "audio"
         self.artwork = self.data / "artwork"
+        self.audio_files = MediaDirectory(self.audio)
+        self.artwork_files = MediaDirectory(self.artwork)
         for folder in (self.data, self.audio, self.artwork):
             folder.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data / "lostcloud.sqlite3"

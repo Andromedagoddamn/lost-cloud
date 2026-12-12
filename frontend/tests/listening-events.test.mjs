@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createListeningCollector } from '../src/lib/listening-events.js';
+import { createListeningCollector, listeningEventId } from '../src/lib/listening-events.js';
 
 test('counts advancing media time and excludes paused, seeks, and long gaps', () => {
   let time = 0;
@@ -68,4 +68,9 @@ test('retains failed events for retry with same id', async () => {
   await collector.flush();
   await collector.flush();
   assert.equal(calls, 2);
+});
+
+test('creates event IDs when randomUUID is unavailable on LAN HTTP', () => {
+  const crypto = { getRandomValues: (bytes) => bytes.fill(0) };
+  assert.equal(listeningEventId(crypto), '00000000-0000-4000-8000-000000000000');
 });

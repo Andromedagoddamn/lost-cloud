@@ -57,3 +57,31 @@ def test_concurrent_requests_download_artist_media_once(tmp_path, kind):
         assert first.result(timeout=5).content == b"media"
         assert second.result(timeout=5).content == b"media"
     assert Provider.calls == 1
+
+
+def test_slow_download_does_not_block_another_track(tmp_path):
+    started, release = Event(), Event()
+
+    class Provider:
+        @staticmethod
+        def download(track, token, directory):
+            if track['id'] == '1':
+                started.set()
+                assert release.wait(5)
+            name = track['id'] + '.mp3'
+            (directory / name).write_bytes(track['id'].encode())
+            return name, {}
+
+    with TestClient(create_app(tmp_path, Provider)) as client:
+        with sqlite3.connect(tmp_path / "lostcloud.sqlite3") as con:
+            con.executemany("INSERT INTO artist_tracks(id,title,artist,permalink_url) VALUES(?,?,?,?)",
+                            [(i, f'Track {i}', 'Artist', f'https://soundcloud.com/a/{i}') for i in ('1', '2')])
+        with ThreadPoolExecutor(2) as pool:
+            slow = pool.submit(client.get, "/api/audio/1")
+            try:
+                assert started.wait(3)
+                for _ in range(2):
+                    assert pool.submit(client.get, "/api/audio/2").result(3).content == b'2'
+            finally:
+                release.set()
+            assert slow.result(3).content == b'1'

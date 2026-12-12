@@ -26,7 +26,7 @@ export function useNativeEqualizer({
       player.getAttribute('src') === original;
     const timer = setTimeout(async () => {
       try {
-        // Prepare the new filter profile on the server while the old source plays.
+        // Prepare the new filter profile on Honor while the old source plays.
         if (nativeProfile) {
           const response = await fetch(desired, { method: 'HEAD', cache: 'no-store', signal });
           if (!response.ok) throw new Error('Equalized source unavailable');
@@ -38,7 +38,7 @@ export function useNativeEqualizer({
         else setActionError('');
       } catch {
         if (stillCurrent())
-          setActionError('Сервер не смог применить настройки эквалайзера к этому треку.');
+          setActionError('Honor не смог применить настройки эквалайзера к этому треку.');
       }
     }, 300);
     return () => {

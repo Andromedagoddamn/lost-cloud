@@ -1,7 +1,8 @@
 """Persist SoundCloud's order and keep archived tracks near their former neighbors."""
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from itertools import groupby
+from itertools import accumulate, groupby
 
 from .storage import now
 
@@ -10,15 +11,21 @@ def merge_order(current, previous, dates=None):
     positions = {ident: index for index, ident in enumerate(current)}
     gaps = defaultdict(list)
     anchor = len(current)
-    dated = [(dates[ident], i) for i, ident in enumerate(current) if dates and dates.get(ident)]
+    dated = sorted(
+        (dates[ident], i) for i, ident in enumerate(current) if dates and dates.get(ident)
+    )
+    timestamps = [date for date, _ in dated]
+    indices = [i for _, i in dated]
+    earliest_older = list(accumulate(indices, min, initial=len(current)))
+    latest_newer = list(reversed(list(accumulate(reversed(indices), max, initial=-1))))
     for ident in reversed(previous):
         if ident in positions:
             anchor = positions[ident]
             continue
         slot = anchor
         if dated and (date := dates.get(ident)):
-            after_newer = max((i for value, i in dated if value > date), default=-1) + 1
-            before_older = min((i for value, i in dated if value < date), default=len(current))
+            after_newer = latest_newer[bisect_right(timestamps, date)] + 1
+            before_older = earliest_older[bisect_left(timestamps, date)]
             if after_newer <= before_older:
                 slot = min(max(anchor, after_newer), before_older)
         gaps[slot].append(ident)
@@ -52,7 +59,7 @@ def save_likes_order(con, likes):
         ident: (position, liked_at)
         for ident, position, liked_at in con.execute(
             """SELECT id, likes_position, liked_at FROM tracks
-            WHERE permalink_url NOT LIKE '%/sets/%' ORDER BY likes_position, id"""
+            WHERE local_only=0 AND permalink_url NOT LIKE '%/sets/%' ORDER BY likes_position, id"""
         )
     }
     current = {track["id"]: track.get("liked_at") for track in likes if track["id"] in rows}

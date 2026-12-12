@@ -14,7 +14,7 @@ export default function DeleteTrackDialog({ track, closing, deleting, onCancel, 
         <p>
           <strong>{track.title}</strong>
           <br />
-          Аудиофайл будет удалён с сервера, а трек — из LostCloud. Следующая синхронизация его не
+          Аудиофайл будет удалён с Honor, а трек — из LostCloud. Следующая синхронизация его не
           вернёт. Лайк в SoundCloud сохранится.
         </p>
         <div className="dialog-actions">

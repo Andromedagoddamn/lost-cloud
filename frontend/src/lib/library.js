@@ -1,3 +1,5 @@
+const compareText = new Intl.Collator('ru', { sensitivity: 'base', numeric: true }).compare;
+
 function offlineResults(tracks, matches) {
   const currentById = new Map(tracks.map((track) => [String(track.id), track]));
   return matches.map((track) => {
@@ -9,6 +11,7 @@ function offlineResults(tracks, matches) {
       released_at: currentTrack?.released_at ?? track.released_at,
       liked_at: currentTrack?.liked_at ?? track.liked_at,
       added_at: currentTrack?.added_at ?? track.added_at,
+      local_only: currentTrack?.local_only ?? track.local_only,
       availabilitySnapshot: !currentTrack,
     };
   });
@@ -52,12 +55,7 @@ export function selectTracks({
   });
   if (sort === 'oldest') result.reverse();
   if (sort === 'title' || sort === 'artist')
-    result.sort((a, b) =>
-      String(a[sort] || '').localeCompare(String(b[sort] || ''), 'ru', {
-        sensitivity: 'base',
-        numeric: true,
-      }),
-    );
+    result.sort((a, b) => compareText(String(a[sort] || ''), String(b[sort] || '')));
   if (sort === 'shortest' || sort === 'longest')
     result.sort((a, b) => {
       const x = Number(a.duration) > 0 ? Number(a.duration) : null;
@@ -77,11 +75,16 @@ export function selectTracks({
   if (sort === 'released')
     result.sort((a, b) => (b.released_at ?? -Infinity) - (a.released_at ?? -Infinity));
   if (sort === 'likes')
-    result.sort(
-      (a, b) =>
+    result.sort((a, b) => {
+      // Tracks saved from SoundCloud search are not likes: keep them above the
+      // ranked Likes list until a sync adds them to the real SoundCloud likes.
+      if (Boolean(a.local_only) !== Boolean(b.local_only)) return a.local_only ? -1 : 1;
+      if (a.local_only) return (Date.parse(b.added_at) || 0) - (Date.parse(a.added_at) || 0);
+      return (
         (a.likes_position ?? Number.MAX_SAFE_INTEGER) -
           (b.likes_position ?? Number.MAX_SAFE_INTEGER) ||
-        (Date.parse(b.liked_at ?? b.added_at) || 0) - (Date.parse(a.liked_at ?? a.added_at) || 0),
-    );
+        (Date.parse(b.liked_at ?? b.added_at) || 0) - (Date.parse(a.liked_at ?? a.added_at) || 0)
+      );
+    });
   return result;
 }

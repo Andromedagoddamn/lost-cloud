@@ -71,7 +71,7 @@ export default function Sidebar({
         <div className="server">
           <span className={serverError ? 'dot disconnected' : 'dot'} />
           <span className="server-label">
-            Сервер · {serverError ? 'нет связи' : status ? 'в сети' : 'проверяем'}
+            Honor · {serverError ? 'нет связи' : status ? 'в сети' : 'проверяем'}
             <small>Локальный сервер</small>
           </span>
         </div>

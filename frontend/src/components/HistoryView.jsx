@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { request } from '../lib/api';
 import { History } from 'lucide-react';
-import { dateTime } from '../lib/format';
+import { createDateTimeFormat, dateTime } from '../lib/format';
+import { availabilityLabels } from '../lib/availability';
 
 function TrackDetails({ run }) {
   const [tracks, setTracks] = useState(null);
@@ -41,22 +42,16 @@ function TrackDetails({ run }) {
                 downloaded: 'Скачан',
                 existing: 'Уже был на сервере',
                 failed: 'Ошибка скачивания',
-                unliked: 'Нет в Likes',
-                unavailable: 'Недоступен',
-                unknown: 'Не проверен',
-              }[track.status] ||
-              track.status ||
-              '';
+              }[track.status] || availabilityLabels[track.status]?.[0];
             return (
               <li key={track.id ?? i}>
                 <span>
                   {track.title || 'Без названия'}
                   {track.artist ? ` · ${track.artist}` : ''}
                 </span>
-                <small>
-                  {result}
-                  {track.error ? `: ${track.error}` : ''}
-                </small>
+                {(result || track.error) && (
+                  <small>{[result, track.error].filter(Boolean).join(': ')}</small>
+                )}
               </li>
             );
           })}
@@ -76,6 +71,7 @@ export default function HistoryView({ history, loading }) {
         <p>Здесь появятся результаты после первой синхронизации.</p>
       </div>
     );
+  const formatter = createDateTimeFormat();
   return (
     <div className="history-list">
       {history.map((run, index) => {
@@ -96,11 +92,11 @@ export default function HistoryView({ history, loading }) {
         return (
           <article className="history-item" key={run.id ?? index}>
             <div>
-              <strong>{dateTime(run.started_at || run.created_at || run.date)}</strong>
+              <strong>{dateTime(run.started_at || run.created_at || run.date, formatter)}</strong>
               <small>
                 {statusLabel}
                 {run.completed_at || run.finished_at
-                  ? ` · завершено ${dateTime(run.completed_at || run.finished_at)}`
+                  ? ` · завершено ${dateTime(run.completed_at || run.finished_at, formatter)}`
                   : ''}
               </small>
             </div>

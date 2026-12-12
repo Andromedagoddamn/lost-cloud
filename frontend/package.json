@@ -13,7 +13,8 @@
     "test:unit": "node --test tests/*.test.mjs && node tests/search.mjs",
     "test:offline": "node scripts/offline-smoke.mjs",
     "check": "npm run lint && npm run format:check && npm run test:unit && npm run build",
-    "test:visual": "node scripts/compare-builds.mjs"
+    "test:visual": "node scripts/compare-builds.mjs",
+    "build:ios-search": "node scripts/build-ios-search.mjs"
   },
   "dependencies": {
     "@number-flow/react": "^0.6.2",

@@ -1,3 +1,6 @@
+import asyncio
+from functools import lru_cache
+
 from fastapi import APIRouter
 
 RUN_STATUSES = ("running", "completed", "failed", "interrupted")
@@ -9,6 +12,17 @@ TRACK_FIELDS = "track_id AS id, title, artist, status, error"
 
 def recent_history(con, include_tracks):
     con.execute("BEGIN")
+    if not include_tracks:
+        return [
+            {**dict(row), "completed_at": row["finished_at"], "tracks": []}
+            for row in con.execute("""
+                SELECT runs.*,
+                    (SELECT COUNT(*) FROM run_tracks WHERE run_id=runs.id) AS track_count,
+                    (SELECT COUNT(*) FROM run_tracks
+                     WHERE run_id=runs.id AND status='downloaded') AS new_tracks
+                FROM runs ORDER BY id DESC LIMIT 100
+            """)
+        ]
     runs = {
         row["id"]: {**dict(row), "completed_at": row["finished_at"], "tracks": [], "new_tracks": 0}
         for row in con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 100")
@@ -17,27 +31,18 @@ def recent_history(con, include_tracks):
         return []
     placeholders = ",".join("?" for _ in runs)
     selection = f"FROM run_tracks WHERE run_id IN ({placeholders})"
-    if include_tracks:
-        rows = con.execute(
-            f"SELECT run_id, {TRACK_FIELDS} {selection} ORDER BY run_id, rowid", tuple(runs)
-        )
-        for row in rows:
-            track = dict(row)
-            run = runs[track.pop("run_id")]
-            run["tracks"].append(track)
-            run["new_tracks"] += track["status"] == "downloaded"
-    else:
-        for run in runs.values():
-            run["track_count"] = 0
-        for run_id, total, downloaded in con.execute(
-            f"SELECT run_id, COUNT(*), SUM(status = 'downloaded') {selection} GROUP BY run_id",
-            tuple(runs),
-        ):
-            runs[run_id].update(track_count=total, new_tracks=downloaded)
+    rows = con.execute(
+        f"SELECT run_id, {TRACK_FIELDS} {selection} ORDER BY run_id, rowid", tuple(runs)
+    )
+    for row in rows:
+        track = dict(row)
+        run = runs[track.pop("run_id")]
+        run["tracks"].append(track)
+        run["new_tracks"] += track["status"] == "downloaded"
     return list(runs.values())
 
 
-def sync_routes(archive, service):
+def sync_routes(archive, service, reads):
     router = APIRouter()
     db = archive.connect
 
@@ -45,10 +50,27 @@ def sync_routes(archive, service):
     def sync():
         return service.start()
 
+    # All tabs observing a run on this event loop share one completion callback.
+    @lru_cache(maxsize=1)
+    def on_loop(future, loop):
+        return asyncio.wrap_future(future, loop=loop)
+
+    @router.get("/api/sync/{run_id}/completion")
+    async def completion(run_id: int):
+        job = service.completion
+        if not job or job[0] != run_id:
+            return {"observed": False}
+        future = on_loop(job[1], asyncio.get_running_loop())
+        await asyncio.wait((future,), timeout=25)
+        return {"observed": True, "finished": future.done()}
+
     @router.get("/api/sync/history")
     def history(include_tracks: bool = True):
-        with db() as con:
-            return {"items": recent_history(con, include_tracks)}
+        def build():
+            with db() as con:
+                return {"items": recent_history(con, include_tracks)}
+
+        return reads.json(None if include_tracks else ("history",), build)
 
     @router.get("/api/sync/history/{run_id}/tracks")
     def history_tracks(run_id: int):

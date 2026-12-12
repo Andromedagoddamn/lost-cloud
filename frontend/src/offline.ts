@@ -64,8 +64,9 @@ export async function initOffline(): Promise<void> {
 export async function listOfflineTracks(): Promise<OfflineTrack[]> {
   const tracks = await dbRequest<OfflineTrack[]>('readonly', (store) => store.getAll());
   const cache = await caches.open(MEDIA_CACHE);
-  const present = await Promise.all(tracks.map((track) => cache.match(audioUrl(track.id))));
-  return tracks.filter((_, index) => Boolean(present[index]));
+  if (!tracks.length) return tracks;
+  const urls = new Set((await cache.keys()).map((request) => request.url));
+  return tracks.filter((track) => urls.has(new URL(audioUrl(track.id), location.origin).href));
 }
 
 export async function isTrackOffline(id: string | number): Promise<boolean> {
@@ -90,6 +91,20 @@ export async function saveTrackOffline(track: OfflineTrack): Promise<void> {
   }
 }
 
+async function saveArtwork(cache: Cache, id: string): Promise<string | undefined> {
+  const url = artworkUrl(id);
+  try {
+    const response = await fetch(url, { cache: 'no-store' });
+    if (response.ok) {
+      await cache.put(url, response);
+      return url;
+    }
+  } catch (error) {
+    // Artwork is optional, but quota exhaustion must roll back the save.
+    if (error instanceof DOMException && error.name === 'QuotaExceededError') throw error;
+  }
+}
+
 async function saveTrack(track: OfflineTrack, id: string): Promise<void> {
   // Do not report a successful save before the application shell is installed.
   await initOffline();
@@ -103,21 +118,14 @@ async function saveTrack(track: OfflineTrack, id: string): Promise<void> {
     if (response.status !== 200 || !response.body)
       throw new Error('Не удалось скачать аудио. Проверьте, что трек доступен на сервере.');
     // Cache.put consumes the response stream and resolves only after it is stored.
-    await cache.put(url, response);
-    storedAudio = true;
-    if (track.artwork_url) {
-      const artwork = new URL(artworkUrl(id), location.origin);
-      try {
-        const image = await fetch(artwork.href, { cache: 'no-store' });
-        if (image.ok) {
-          await cache.put(artwork.href, image);
-          storedArtwork = artwork.href;
-        }
-      } catch (error) {
-        // Artwork is optional, but quota exhaustion must be reported explicitly.
-        if (error instanceof DOMException && error.name === 'QuotaExceededError') throw error;
-      }
-    }
+    const [audio, cover] = await Promise.allSettled([
+      cache.put(url, response),
+      track.artwork_url ? saveArtwork(cache, id) : undefined,
+    ]);
+    storedAudio = audio.status === 'fulfilled';
+    if (cover.status === 'fulfilled') storedArtwork = cover.value;
+    if (audio.status === 'rejected') throw audio.reason;
+    if (cover.status === 'rejected') throw cover.reason;
     await dbRequest('readwrite', (store) => store.put({ ...track, id }));
     // Persistent storage is best effort: the browser may refuse the request.
     if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false);

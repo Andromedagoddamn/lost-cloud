@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { removeTrackOffline } from './offline';
 import Equalizer from './Equalizer';
 import SettingsDialog from './components/SettingsDialog';
@@ -14,6 +14,7 @@ import { readPreferences } from './lib/preferences';
 import { useModalPresence } from './hooks/useModalPresence';
 import { useViewportGestures } from './hooks/useViewportGestures';
 import { useVisibleTracks } from './hooks/useVisibleTracks';
+import { useTrackSearch } from './hooks/useTrackSearch';
 import { useLibraryData } from './hooks/useLibraryData';
 import { useOfflineLibrary } from './hooks/useOfflineLibrary';
 import { usePlayer } from './hooks/usePlayer';
@@ -28,6 +29,7 @@ export default function App() {
     ['library', 'offline', 'history'].includes(saved.view) ? saved.view : 'library',
   );
   const [query, setQuery] = useState(typeof saved.query === 'string' ? saved.query : '');
+  const [searchMode, setSearchMode] = useState('library');
   const deferredQuery = useDeferredValue(query);
   const [jumpRequest, setJumpRequest] = useState(null);
   const [artistTrack, setArtistTrack] = useState(null);
@@ -56,10 +58,33 @@ export default function App() {
     sort,
   });
   const player = usePlayer(saved, visibleTracks, setActionError, setDeleteCandidate);
+  const search = useTrackSearch(searchMode === 'soundcloud', query, player.updateQueue);
   const { audio, playback, current, eqEnabled, setEqEnabled, eqGains, setEqGains } = player;
   const carouselState = usePlayerCarousel(player);
   player.onEnded.current = carouselState.advanceAutomatically;
   usePlayerPreferences({ audio, playback, current, elapsed: player.elapsed, view, query, sort });
+  const libraryIds = useMemo(() => new Set(tracks.map((track) => String(track.id))), [tracks]);
+  const [savingId, setSavingId] = useState(null);
+  async function saveToLibrary(track) {
+    const id = String(track.id);
+    if (savingId !== null || libraryIds.has(id)) return;
+    setSavingId(id);
+    setActionError('');
+    try {
+      await api(`/api/library/tracks/${encodeURIComponent(id)}`, 'PUT');
+      setTracks((items) =>
+        items.some((item) => String(item.id) === id)
+          ? items
+          : [{ ...track, downloaded: true, added_at: new Date().toISOString() }, ...items],
+      );
+      setRefresh((n) => n + 1);
+      loadStatus();
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setSavingId(null);
+    }
+  }
   async function confirmDelete() {
     if (!deleteCandidate || deleting) return;
     setDeleting(true);
@@ -100,6 +125,7 @@ export default function App() {
         view={view}
         setView={(nextView) => {
           setArtistTrack(null);
+          setSearchMode('library');
           setView(nextView);
         }}
         status={status}
@@ -126,9 +152,18 @@ export default function App() {
           offlineLibrary={offlineLibrary}
           player={player}
           view={view}
-          setView={setView}
+          setView={(nextView) => {
+            setSearchMode('library');
+            setView(nextView);
+          }}
           query={query}
           setQuery={setQuery}
+          searchMode={searchMode}
+          setSearchMode={setSearchMode}
+          search={search}
+          libraryIds={libraryIds}
+          savingId={savingId}
+          onSaveToLibrary={saveToLibrary}
           sort={sort}
           setSort={setSort}
           visibleTracks={visibleTracks}
@@ -154,6 +189,7 @@ export default function App() {
           }
           setActionError('');
           setArtistTrack(null);
+          setSearchMode('library');
           setQuery('');
           setView('library');
           setJumpRequest({ id: String(current.id), time: Date.now() });

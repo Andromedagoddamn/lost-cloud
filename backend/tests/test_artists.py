@@ -71,6 +71,28 @@ def test_artist_tracks_play_and_like(tmp_path):
     assert client.get('/api/artists/by-track/1').json()['items'][0]['liked']
 
 
+def test_profile_reused_across_its_tracks_but_library_flags_are_live(tmp_path):
+    class Provider(ArtistProvider):
+        calls = 0
+
+        @classmethod
+        def artist_tracks(cls, url, token):
+            cls.calls += 1
+            return super().artist_tracks(url, token)
+
+    app = create_app(tmp_path, Provider)
+    with sqlite3.connect(tmp_path / 'lostcloud.sqlite3') as con:
+        con.execute("""INSERT INTO tracks (id,title,artist,permalink_url,added_at)
+                       VALUES ('1','Old','Artist','https://soundcloud.com/a/old','2026')""")
+    with TestClient(app) as client:
+        assert client.get('/api/artists/by-track/1').json()['total'] == 2
+        with sqlite3.connect(tmp_path / 'lostcloud.sqlite3') as con:
+            con.execute("UPDATE tracks SET liked_at='2026' WHERE id='1'")
+        page = client.get('/api/artists/by-track/2?offset=1').json()
+        assert page['items'][0]['liked']
+        assert Provider.calls == 1
+
+
 def test_slow_artist_does_not_block_another_profile(tmp_path):
     started = Event()
     release = Event()

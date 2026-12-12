@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import AnimatedNumber from './AnimatedNumber';
-import { RefreshCw, Check, Download } from 'lucide-react';
+import { RefreshCw, Check, Download, Plus } from 'lucide-react';
 import Artwork from './Artwork';
 import CloudscapeVisualizer from './CloudscapeVisualizer';
 import { formatTime } from '../lib/format';
@@ -22,6 +22,10 @@ const TrackList = React.memo(function TrackList({
   audioAnalysis,
   onPlay,
   onDownload,
+  onScrollNearEnd,
+  libraryIds,
+  savingId,
+  onSaveToLibrary,
 }) {
   const parent = useRef(null);
   const virtualizer = useVirtualizer({
@@ -89,14 +93,27 @@ const TrackList = React.memo(function TrackList({
     };
   }, [jumpRequest, jumpIndex]);
   return (
-    <div className="track-scroll" ref={parent} role="list" aria-label="Треки">
+    <div
+      className="track-scroll"
+      ref={parent}
+      role="list"
+      aria-label="Треки"
+      onScroll={(event) => {
+        const element = event.currentTarget;
+        if (element.scrollHeight - element.scrollTop - element.clientHeight < 400)
+          onScrollNearEnd?.();
+      }}
+    >
       <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
         {virtualizer.getVirtualItems().map((item) => {
           const track = tracks[item.index];
           const local = offlineIds.has(String(track.id));
+          const inLibrary = libraryIds?.has(String(track.id));
           const active = String(currentId) === String(track.id);
-          const availability = availabilityLabels[track.availability] || availabilityLabels.unknown;
-          const availabilityText = `${availability[0]}${track.availabilitySnapshot ? ' при сохранении' : ''}`;
+          const availability = availabilityLabels[track.availability];
+          const availabilityText = availability
+            ? `${availability[0]}${track.availabilitySnapshot ? ' при сохранении' : ''}`
+            : '';
           return (
             <div
               key={track.id}
@@ -125,7 +142,7 @@ const TrackList = React.memo(function TrackList({
               <button
                 className="track-main"
                 onClick={() => onPlay(item.index)}
-                aria-label={`${active && playing ? 'Пауза' : 'Слушать'}: ${track.title}. ${availabilityText}`}
+                aria-label={`${active && playing ? 'Пауза' : 'Слушать'}: ${track.title}${availabilityText ? `. ${availabilityText}` : ''}`}
               >
                 <span
                   className={item.index === 665 ? 'track-number infernal-number' : 'track-number'}
@@ -137,9 +154,9 @@ const TrackList = React.memo(function TrackList({
                   <strong>{track.title || 'Без названия'}</strong>
                   <small className="track-meta">
                     <span className="artist">{track.artist || 'Неизвестный исполнитель'}</span>
-                    {track.availability !== 'unknown' && track.availability && (
+                    {availability && (
                       <span
-                        className={`availability availability-${track.availability || 'unknown'}`}
+                        className={`availability availability-${track.availability}`}
                         title={`${availability[1]}${track.availabilitySnapshot ? ' Данные на момент сохранения на устройстве.' : ''}`}
                       >
                         {' '}
@@ -162,44 +179,67 @@ const TrackList = React.memo(function TrackList({
                   formatTime(track.duration)
                 )}
               </span>
-              <button
-                className="icon-button download"
-                disabled={!offlineReady || busyId !== null || (!track.downloaded && !local)}
-                onClick={() => onDownload(track, local)}
-                aria-label={
-                  String(track.id) === downloadingId && !track.downloaded
-                    ? `${track.title} скачивается на сервер`
-                    : local
-                      ? `Удалить ${track.title} с устройства`
-                      : track.downloaded
-                        ? `${track.title} скачан на сервер. Сохранить на это устройство`
-                        : `${track.title} ещё не скачан на сервер`
-                }
-                title={
-                  String(track.id) === downloadingId && !track.downloaded
-                    ? 'Скачивается на сервер'
-                    : local
-                      ? 'Сохранён на устройстве · нажми, чтобы удалить локальную копию'
-                      : track.downloaded
-                        ? 'Скачан на сервер · нажми, чтобы сохранить на устройство'
-                        : 'Ещё не скачан на сервер'
-                }
-              >
-                {String(busyId) === String(track.id) ? (
-                  <RefreshCw className="spin" size={16} />
-                ) : local ? (
-                  <Check size={16} />
-                ) : track.downloaded ? (
-                  <span
-                    className={`server-downloaded-dot ${recentlyDownloaded.has(String(track.id)) ? 'just-downloaded' : ''}`}
-                    aria-hidden="true"
-                  />
-                ) : String(track.id) === downloadingId ? (
-                  <span className="downloading-arrow" aria-hidden="true" />
-                ) : (
-                  <Download size={16} />
-                )}
-              </button>
+              {onSaveToLibrary && (
+                <button
+                  className="icon-button"
+                  disabled={savingId !== null || inLibrary}
+                  onClick={() => onSaveToLibrary(track)}
+                  aria-label={
+                    inLibrary
+                      ? `${track.title} уже в библиотеке LostCloud`
+                      : `Добавить ${track.title} в библиотеку LostCloud`
+                  }
+                  title={inLibrary ? 'В библиотеке LostCloud' : 'Добавить в библиотеку LostCloud'}
+                >
+                  {savingId === String(track.id) ? (
+                    <RefreshCw className="spin" size={16} />
+                  ) : inLibrary ? (
+                    <Check size={16} />
+                  ) : (
+                    <Plus size={18} />
+                  )}
+                </button>
+              )}
+              {(!onSaveToLibrary || track.downloaded || local) && (
+                <button
+                  className="icon-button download"
+                  disabled={!offlineReady || busyId !== null || (!track.downloaded && !local)}
+                  onClick={() => onDownload(track, local)}
+                  aria-label={
+                    String(track.id) === downloadingId && !track.downloaded
+                      ? `${track.title} скачивается на Honor`
+                      : local
+                        ? `Удалить ${track.title} с устройства`
+                        : track.downloaded
+                          ? `${track.title} скачан на Honor. Сохранить на это устройство`
+                          : `${track.title} ещё не скачан на Honor`
+                  }
+                  title={
+                    String(track.id) === downloadingId && !track.downloaded
+                      ? 'Скачивается на Honor'
+                      : local
+                        ? 'Сохранён на устройстве · нажми, чтобы удалить локальную копию'
+                        : track.downloaded
+                          ? 'Скачан на Honor · нажми, чтобы сохранить на устройство'
+                          : 'Ещё не скачан на Honor'
+                  }
+                >
+                  {String(busyId) === String(track.id) ? (
+                    <RefreshCw className="spin" size={16} />
+                  ) : local ? (
+                    <Check size={16} />
+                  ) : track.downloaded ? (
+                    <span
+                      className={`server-downloaded-dot ${recentlyDownloaded.has(String(track.id)) ? 'just-downloaded' : ''}`}
+                      aria-hidden="true"
+                    />
+                  ) : String(track.id) === downloadingId ? (
+                    <span className="downloading-arrow" aria-hidden="true" />
+                  ) : (
+                    <Download size={16} />
+                  )}
+                </button>
+              )}
             </div>
           );
         })}

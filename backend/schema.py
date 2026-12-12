@@ -20,6 +20,8 @@ def initialize_schema(con):
       artist TEXT NOT NULL, status TEXT NOT NULL, error TEXT,
       PRIMARY KEY (run_id, track_id)
     );
+    CREATE INDEX IF NOT EXISTS run_tracks_downloaded ON run_tracks(run_id)
+      WHERE status='downloaded';
     CREATE TABLE IF NOT EXISTS artist_tracks (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL,
       duration REAL, artwork_url TEXT, permalink_url TEXT NOT NULL, released_at INTEGER, audio_file TEXT
@@ -32,6 +34,8 @@ def initialize_schema(con):
     );
     CREATE INDEX IF NOT EXISTS listening_events_started_at
       ON listening_events (started_at);
+    CREATE INDEX IF NOT EXISTS tracks_library_order ON tracks (added_at DESC, id DESC)
+      WHERE permalink_url NOT LIKE '%/sets/%';
     UPDATE runs SET status='interrupted', finished_at=datetime('now'),
       error='Синхронизация прервана перезапуском сервера.' WHERE status='running';
     """)
@@ -41,6 +45,7 @@ def initialize_schema(con):
         ("liked_at", "TEXT"),
         ("released_at", "INTEGER"),
         ("likes_position", "INTEGER"),
+        ("local_only", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in columns:
             con.execute(f"ALTER TABLE tracks ADD COLUMN {name} {definition}")

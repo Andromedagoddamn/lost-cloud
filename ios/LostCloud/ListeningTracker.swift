@@ -1,0 +1,98 @@
+import Combine
+import Foundation
+
+/// Stores completed listening intervals until the corresponding server accepts them.
+@MainActor
+final class ListeningTracker: ObservableObject {
+    private struct Event: Codable {
+        let eventID: String
+        let trackID: String
+        let startedAt: String
+        let seconds: Int
+        let server: String
+        enum CodingKeys: String, CodingKey { case eventID = "event_id", trackID = "track_id", startedAt = "started_at", seconds, server }
+    }
+    private struct Payload: Encodable {
+        let event_id: String
+        let track_id: String
+        let started_at: String
+        let seconds: Int
+    }
+    private struct Ack: Decodable {}
+    private struct Interval {
+        let id: String
+        let trackID: String
+        let startedAt: String
+        let server: String
+        var seconds: Double = 0
+        var lastPosition: Double?
+        var lastWall: TimeInterval?
+    }
+    private let library: LibraryStore
+    private var subscriptions = Set<AnyCancellable>()
+    private var interval: Interval?
+    private var pending: [Event]
+    private var flushing = false
+    private let key = "lostcloud.native.listeningEvents"
+
+    init(player: PlayerStore, library: LibraryStore) {
+        self.library = library
+        if let data = UserDefaults.standard.data(forKey: key), let events = try? JSONDecoder().decode([Event].self, from: data) { pending = events }
+        else { pending = [] }
+        player.$current.combineLatest(player.$isPlaying)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] track, playing in
+                Task { @MainActor in self?.stateChanged(track: track, playing: playing) }
+            }.store(in: &subscriptions)
+        player.clock.$elapsed.receive(on: DispatchQueue.main)
+            .sink { [weak self] position in
+                Task { @MainActor in self?.tick(position) }
+            }.store(in: &subscriptions)
+        Task { await flush() }
+    }
+
+    private func stateChanged(track: Track?, playing: Bool) {
+        guard playing, let track = track else { finish(); return }
+        if interval?.trackID != track.id || interval?.server != library.serverURL.absoluteString {
+            finish()
+            interval = Interval(id: UUID().uuidString, trackID: track.id, startedAt: ISO8601DateFormatter().string(from: Date()), server: library.serverURL.absoluteString)
+        }
+    }
+    private func tick(_ position: Double) {
+        guard var current = interval, position.isFinite else { return }
+        let wall = ProcessInfo.processInfo.systemUptime
+        if let lastWall = current.lastWall, let lastPosition = current.lastPosition {
+            let elapsed = wall - lastWall, media = position - lastPosition
+            if elapsed > 0 && elapsed < 10 && media >= 0 && media <= elapsed * 1.5 {
+                current.seconds += min(elapsed, media)
+            }
+        }
+        current.lastWall = wall
+        current.lastPosition = position
+        interval = current
+    }
+    private func finish() {
+        if let current = interval, current.seconds >= 1 {
+            pending.append(Event(eventID: current.id, trackID: current.trackID, startedAt: current.startedAt, seconds: Int(current.seconds), server: current.server))
+            persist()
+        }
+        interval = nil
+        Task { await flush() }
+    }
+    private func persist() {
+        if let data = try? JSONEncoder().encode(pending) { UserDefaults.standard.set(data, forKey: key) }
+    }
+    private func flush() async {
+        guard !flushing else { return }
+        flushing = true
+        defer { flushing = false }
+        while let event = pending.first(where: { $0.server == library.serverURL.absoluteString }) {
+            do {
+                let payload = Payload(event_id: event.eventID, track_id: event.trackID, started_at: event.startedAt, seconds: event.seconds)
+                let _: Ack = try await library.request("/api/listening/events", method: "POST", body: try JSONEncoder().encode(payload))
+                pending.removeAll { $0.eventID == event.eventID }
+                persist()
+            } catch { break }
+        }
+    }
+}

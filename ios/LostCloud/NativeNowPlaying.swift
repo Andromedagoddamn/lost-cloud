@@ -1,0 +1,533 @@
+import SwiftUI
+import UIKit
+
+private let nowPlayingAccent = Color(red: 0.92, green: 0.35, blue: 0.21)
+
+// A single set of artwork, labels and play control is laid out between the two states.
+struct PlayerTransition: View {
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    let miniFrame: CGRect
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var progress: CGFloat = 0
+    @GestureState private var dragTouchActive = false
+    @State private var dragStart: CGFloat?
+    @State private var artistTrack: Track?
+    @State private var haptics = PlayerTransitionHaptics()
+    @State private var dragHapticsActive = false
+    @State private var miniOffset: CGFloat = 0
+    @State private var pendingPage: PendingPage?
+    @State private var furthestDrag: CGFloat = 0
+    @State private var touchBeganAt = Date.distantPast
+
+    private struct PendingPage {
+        let id = UUID()
+        let from: String?
+        let to: String
+        let forward: Bool
+    }
+    @State private var lyricsPresentation: LyricsPresentation?
+
+    private enum LyricsPresentation: Int, Identifiable {
+        case reader, sources
+        var id: Int { rawValue }
+    }
+    @State private var share: ShareItem?
+    @State private var preparingShare = false
+    @State private var shareError: String?
+    @State private var shareTemporaryDirectory: URL?
+
+    private func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
+    private var transitionAnimation: Animation { reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.48, dampingFraction: 0.86) }
+
+    var body: some View {
+        GeometryReader { geo in
+            if let track = player.current {
+                let size = geo.size
+                let p = min(1, max(0, progress))
+                let wide = size.width > 600 && size.width > size.height * 1.15
+                let artSize = wide ? max(80, min(420, size.height - 70, size.width * 0.40)) : max(80, min(340, size.width - 56, size.height - 360))
+                let artX = wide ? max(25 + artSize / 2, (size.width - 460) / 2) : size.width / 2
+                let detailX = wide ? min(size.width - 235, artX + artSize / 2 + 235) : size.width / 2
+                let detailWidth = wide ? min(400, size.width * 0.43) : min(520, size.width - 50)
+                let extrasY = wide ? size.height / 2 + 85 : size.height - 52
+                let progressY = extrasY - 72
+                let titleY = progressY - 82
+                let artY = wide ? size.height / 2 : max(32 + artSize / 2, titleY - 122 - artSize / 2)
+                let curtainWidth = max(1, min(76, artX - artSize / 2, size.width - artX - artSize / 2))
+                let coverPageWidth = artSize + curtainWidth
+                let curtainStrength = min(1, max(0, (p - 0.85) / 0.15))
+                let miniCenterY = miniFrame.maxY - 90
+                let miniArtX = miniFrame.minX + 10 + 12 + 22
+                let miniPlayWidth = min(112, miniFrame.width * 0.32)
+                let miniPlayRight = miniFrame.maxX - 8
+                let miniPlayX = miniPlayRight - miniPlayWidth / 2
+                let miniTextX = miniArtX + 22 + 10
+                let miniTextWidth = max(40, miniPlayRight - miniPlayWidth - 8 - miniTextX)
+                let currentArtSize = mix(44, artSize, p)
+                let currentTextWidth = mix(miniTextWidth, detailWidth, p)
+                let currentTextX = mix(miniTextX + miniTextWidth / 2, detailX, p)
+                let currentTitleY = mix(miniCenterY, titleY, p)
+
+                ZStack {
+                    // Keep both adjacent covers warm before a swipe starts.
+                    ForEach(0..<2, id: \.self) { index in
+                        if let neighbor = player.swipeNeighbor(forward: index == 1) {
+                            TrackArtwork(track: neighbor, library: library, player: player, size: 44, corner: 8)
+                                .opacity(0).frame(width: 1, height: 1)
+                                .position(x: -100, y: -100).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    Color(uiColor: .systemGroupedBackground)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth))
+                        .opacity(p)
+                        .allowsHitTesting(p > 0.01)
+                    if p < 0.01, miniOffset != 0,
+                       let neighbor = player.swipeNeighbor(forward: miniOffset < 0) {
+                        MiniNeighborCard(track: neighbor, library: library, player: player)
+                            .frame(width: max(0, miniFrame.width - 20), height: 60)
+                            .position(x: miniFrame.midX + miniOffset + (miniOffset < 0 ? size.width : -size.width), y: miniCenterY)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    RoundedRectangle(cornerRadius: mix(18, 30, p), style: .continuous)
+                        .fill(.regularMaterial)
+                        .frame(width: max(0, miniFrame.width - 20), height: 60)
+                        .opacity(1 - p)
+                        .contentShape(Rectangle())
+                        .gesture(dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) })
+                        .accessibilityAction { setExpanded(true, tapped: true) }
+                        .accessibilityLabel("Открыть плеер")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHidden(p > 0.5)
+                        .allowsHitTesting(p < 0.5)
+                        .position(x: miniFrame.midX + miniOffset * (1 - p), y: miniCenterY)
+
+                    ZStack {
+                        if p > 0.85 {
+                            ForEach(0..<2, id: \.self) { side in
+                                let forward = side == 1
+                                if let neighbor = player.swipeNeighbor(forward: forward) {
+                                    cover(neighbor, size: artSize, progress: 1)
+                                        .position(x: artX + miniOffset + (forward ? coverPageWidth : -coverPageWidth), y: artY)
+                                        .opacity(curtainStrength * min(1, max(0, (forward ? -miniOffset : miniOffset) / 24)))
+                                        .transition(.identity)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        cover(track, size: currentArtSize, progress: p)
+                            .shadow(color: .black.opacity(0.20 * p), radius: 24 * p, y: 12 * p)
+                            .contentShape(Rectangle())
+                            .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
+                                if expanded { player.toggle() }
+                                else { setExpanded(true, tapped: true) }
+                            })
+                            .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { player.toggle() }
+                            .accessibilityAction(named: Text("Следующий трек")) { player.swipeToNeighbor(forward: true) }
+                            .accessibilityAction(named: Text("Предыдущий трек")) { player.swipeToNeighbor(forward: false) }
+                            .accessibilityHidden(p < 0.95)
+                            .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .mask {
+                        coverCurtains(center: artX, coverWidth: artSize, fadeWidth: curtainWidth,
+                                      viewportWidth: size.width, strength: curtainStrength)
+                    }
+
+                    VStack(alignment: .leading, spacing: mix(2, 4, p)) {
+                        Text(track.title).font(.system(size: mix(15, 23, p), weight: .bold)).lineLimit(p > 0.8 ? 2 : 1)
+                            .allowsHitTesting(false)
+                        Text(track.artist)
+                            .font(.system(size: mix(12, 16, p), weight: .medium)).foregroundColor(.secondary).lineLimit(1)
+                            .contentShape(Rectangle())
+                            .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
+                                if expanded { artistTrack = track }
+                                else { setExpanded(true, tapped: true) }
+                            })
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction {
+                                if progress > 0.5 { artistTrack = track }
+                                else { setExpanded(true, tapped: true) }
+                            }
+                    }
+                    .frame(width: currentTextWidth, alignment: .leading)
+                    .position(x: currentTextX + miniOffset * (1 - p), y: currentTitleY)
+
+                    PlayPauseGlyph(playing: player.isPlaying)
+                        .frame(width: 23, height: 23)
+                        .frame(width: 60, height: 60)
+                        .frame(width: miniPlayWidth, height: 64, alignment: .trailing)
+                        .contentShape(Rectangle())
+                        .gesture(dragGesture(height: size.height) { _ in player.toggle() })
+                        .accessibilityRepresentation {
+                            Button(player.isPlaying ? "Пауза" : "Воспроизвести") { player.toggle() }
+                        }
+                        .opacity(max(0, 1 - p * 3))
+                        .allowsHitTesting(p < 0.1)
+                        .accessibilityHidden(p >= 0.1)
+                        .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
+
+                    Group {
+                        NowPlayingProgress(player: player, isActive: p > 0.9).id(track.id)
+                            .frame(width: detailWidth).position(x: detailX, y: progressY)
+                        HStack(spacing: min(14, max(2, (detailWidth - 244) / 4))) {
+                            Menu {
+                                Button { shareFile(track) } label: { Label("Отправить файл", systemImage: "waveform") }
+                                Button { shareLink(track) } label: { Label("Отправить ссылку", systemImage: "link") }
+                            } label: {
+                                if preparingShare { ProgressView().frame(width: 44, height: 44) }
+                                else { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
+                            }.disabled(preparingShare).accessibilityLabel("Поделиться")
+                            Image(systemName: "quote.bubble")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                                .gesture(LongPressGesture(minimumDuration: 0.55).exclusively(before: TapGesture()).onEnded { result in
+                                    switch result {
+                                    case .first: openLyrics(chooseProvider: true)
+                                    case .second: openLyrics(chooseProvider: false)
+                                    }
+                                })
+                                .accessibilityLabel("Текст песни")
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction { openLyrics(chooseProvider: false) }
+                                .accessibilityAction(named: Text("Выбрать источник текста")) { openLyrics(chooseProvider: true) }
+                            Button { player.shuffle.toggle() } label: { Image(systemName: "shuffle").foregroundColor(player.shuffle ? nowPlayingAccent : .secondary).frame(width: 44, height: 44) }.accessibilityLabel("Перемешивание").accessibilityValue(player.shuffle ? "Включено" : "Выключено")
+                            Button {
+                                switch player.repeatMode { case .off: player.repeatMode = .all; case .all: player.repeatMode = .one; case .one: player.repeatMode = .off }
+                            } label: { Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").foregroundColor(player.repeatMode == .off ? .secondary : nowPlayingAccent).frame(width: 44, height: 44) }.accessibilityLabel("Повтор")
+                            Menu { TrackActions(track: track, library: library, player: player, queue: player.queue) } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("Действия с треком")
+                            if player.isOffline(track) { Image(systemName: "arrow.down.circle.fill").foregroundColor(nowPlayingAccent).accessibilityLabel("Сохранено на устройстве") }
+                        }.font(.title3).position(x: detailX, y: extrasY)
+                        Image(systemName: "chevron.down").font(.headline)
+                            .frame(width: 52, height: 44).contentShape(Rectangle())
+                            .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { _ in
+                                setExpanded(false, tapped: true)
+                            })
+                            .accessibilityLabel("Свернуть плеер")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { setExpanded(false, tapped: true) }
+                            .position(x: size.width / 2, y: 8)
+                    }
+                    .opacity(max(0, (p - 0.65) / 0.35))
+                    .allowsHitTesting(p > 0.95)
+                    .accessibilityHidden(p < 0.95)
+                }
+                .frame(width: size.width, height: size.height)
+                .fullScreenCover(item: $lyricsPresentation) { presentation in
+                    LyricsScreen(library: library, player: player, choosingProvider: presentation == .sources)
+                }
+                .sheet(item: $artistTrack) { track in
+                    NavigationView { ArtistScreen(track: track, library: library, player: player) }.navigationViewStyle(.stack)
+                }
+                .sheet(item: $share, onDismiss: cleanupShare) { item in
+                    ShareSheet(items: [item.url])
+                }
+                .alert("Не удалось поделиться", isPresented: Binding(get: { shareError != nil }, set: { if !$0 { shareError = nil } })) {
+                    Button("OK", role: .cancel) { shareError = nil }
+                } message: { Text(shareError ?? "") }
+                .onChange(of: player.current?.id) { id in
+                    if let page = pendingPage, page.from != id { finishPage(page) }
+                }
+                .onChange(of: dragTouchActive) { active in
+                    guard !active else { return }
+                    DispatchQueue.main.async {
+                        guard !dragTouchActive, let start = dragStart else { return }
+                        dragStart = nil
+                        if dragHapticsActive { haptics.endDrag() }
+                        dragHapticsActive = false
+                        withAnimation(transitionAnimation) {
+                            progress = start
+                            miniOffset = 0
+                        }
+                    }
+                }
+                .onDisappear { haptics.endDrag() }
+            }
+        }
+        .allowsHitTesting(player.current != nil)
+    }
+
+    /// The mask is fixed to the artwork viewport while the covers slide underneath.
+    /// Fading into transparency also matches the player background in light mode.
+    private func coverCurtains(center: CGFloat, coverWidth: CGFloat, fadeWidth: CGFloat, viewportWidth: CGFloat, strength: CGFloat) -> some View {
+        let start = (center - coverWidth / 2) / viewportWidth
+        let end = (center + coverWidth / 2) / viewportWidth
+        let fade = fadeWidth / viewportWidth
+        return LinearGradient(stops: [
+            .init(color: .white.opacity(1 - strength), location: max(0, start - fade)),
+            .init(color: .white.opacity(1 - strength * 0.75), location: start - fade * 0.58),
+            .init(color: .white, location: start),
+            .init(color: .white, location: end),
+            .init(color: .white.opacity(1 - strength * 0.75), location: end + fade * 0.58),
+            .init(color: .white.opacity(1 - strength), location: min(1, end + fade))
+        ], startPoint: UnitPoint(x: 0, y: 0.5), endPoint: UnitPoint(x: 1, y: 0.5))
+    }
+
+    private func cover(_ track: Track, size: CGFloat, progress: CGFloat) -> some View {
+        let corner = mix(8, 22, progress)
+        let pausedOverlay = player.isPlaying ? 0 : max(0, (progress - 0.65) / 0.35)
+        return TrackArtwork(track: track, library: library, player: player, size: size, corner: corner)
+            .overlay {
+                ZStack {
+                    RoundedRectangle(cornerRadius: corner, style: .continuous).fill(.black.opacity(0.52))
+                    PlayPauseGlyph(playing: false)
+                        .environment(\.colorScheme, .dark)
+                        .frame(width: min(58, size * 0.22), height: min(58, size * 0.22))
+                }
+                .opacity(pausedOverlay)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: player.isPlaying)
+                .allowsHitTesting(false)
+            }
+    }
+
+    private func dragGesture(height: CGFloat, coverPageWidth: CGFloat? = nil, tap: ((Bool) -> Void)? = nil) -> some Gesture {
+        // Start tracking on contact. The tap/release rules never gate the visual movement.
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("playerRoot"))
+            .updating($dragTouchActive) { _, active, _ in active = true }
+            .onChanged { value in
+                if dragStart == nil {
+                    if let page = pendingPage { finishPage(page) }
+                    dragStart = progress < 0.5 ? 0 : 1
+                    furthestDrag = 0
+                    touchBeganAt = value.time
+                }
+                guard let start = dragStart else { return }
+                furthestDrag = max(furthestDrag, hypot(value.translation.width, value.translation.height))
+                let metrics = dragMetrics(height: height, start: start, coverPageWidth: coverPageWidth)
+                let motion = metrics.motion(for: value.translation)
+                let limit = metrics.pageWidth * (player.swipeNeighbor(forward: motion.width < 0) == nil ? 0.12 : 1)
+                miniOffset = min(limit, max(-limit, motion.width))
+                progress = min(1, max(0, start - motion.height / metrics.verticalDistance))
+                if abs(motion.height) > 8 {
+                    if !dragHapticsActive {
+                        haptics.beginDrag()
+                        dragHapticsActive = true
+                    }
+                    haptics.updateDrag(progress: progress)
+                } else if dragHapticsActive {
+                    haptics.endDrag()
+                    dragHapticsActive = false
+                }
+            }
+            .onEnded { value in
+                guard let start = dragStart else { return }
+                dragStart = nil
+                if dragHapticsActive { haptics.endDrag() }
+                dragHapticsActive = false
+
+                let metrics = dragMetrics(height: height, start: start, coverPageWidth: coverPageWidth)
+                let expanded = start == 1
+                let travel = max(furthestDrag, hypot(value.translation.width, value.translation.height))
+                if travel < 8, value.time.timeIntervalSince(touchBeganAt) < 0.35, let tap {
+                    withAnimation(transitionAnimation) {
+                        miniOffset = 0
+                        progress = start
+                    }
+                    tap(expanded)
+                    return
+                }
+
+                let outcome = metrics.outcome(translation: value.translation, predicted: value.predictedEndTranslation)
+                if case .page(let forward) = outcome,
+                   let neighbor = player.swipeNeighbor(forward: forward) {
+                    settlePage(forward: forward, width: metrics.pageWidth, expanded: expanded, expectedID: neighbor.id)
+                } else {
+                    withAnimation(transitionAnimation) {
+                        miniOffset = 0
+                        if case .toggle = outcome {
+                            progress = expanded ? 0 : 1
+                        } else {
+                            progress = start
+                        }
+                    }
+                }
+            }
+    }
+
+    private func dragMetrics(height: CGFloat, start: CGFloat, coverPageWidth: CGFloat?) -> PlayerDragMetrics {
+        PlayerDragMetrics(expanded: start == 1,
+                          allowsPaging: start == 0 || coverPageWidth != nil,
+                          pageWidth: start == 1 ? coverPageWidth ?? miniFrame.width : miniFrame.width,
+                          verticalDistance: max(160, height * 0.54))
+    }
+
+    private func settlePage(forward: Bool, width: CGFloat, expanded: Bool, expectedID: String) {
+        let page = PendingPage(from: player.current?.id, to: expectedID, forward: forward)
+        pendingPage = page
+        let duration = reduceMotion ? 0.12 : 0.22
+        withAnimation(.easeOut(duration: duration)) {
+            progress = expanded ? 1 : 0
+            miniOffset = forward ? -width : width
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { finishPage(page) }
+    }
+
+    private func finishPage(_ page: PendingPage) {
+        guard pendingPage?.id == page.id else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            pendingPage = nil
+            if player.current?.id == page.from && player.swipeNeighbor(forward: page.forward)?.id == page.to {
+                player.swipeToNeighbor(forward: page.forward)
+            }
+            miniOffset = 0
+        }
+    }
+
+    private func openLyrics(chooseProvider: Bool) {
+        lyricsPresentation = chooseProvider ? .sources : .reader
+    }
+
+    private func shareFile(_ track: Track) {
+        guard !preparingShare else { return }
+        preparingShare = true
+        Task {
+            defer { preparingShare = false }
+            do {
+                let file = try await player.shareAudioFile(track, using: library)
+                shareTemporaryDirectory = file.deletingLastPathComponent()
+                share = ShareItem(url: file)
+            }
+            catch { shareError = "Не удалось подготовить аудиофайл: " + error.localizedDescription }
+        }
+    }
+
+    private func shareLink(_ track: Track) {
+        let storedLink = library.track(withID: track.id)?.permalinkURL ?? track.permalinkURL
+        guard let raw = storedLink, let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host?.lowercased(), host == "soundcloud.com" || host.hasSuffix(".soundcloud.com") else {
+            shareError = "Для этого трека нет оригинальной ссылки SoundCloud."
+            return
+        }
+        share = ShareItem(url: url)
+    }
+
+    private func cleanupShare() {
+        if let directory = shareTemporaryDirectory { try? FileManager.default.removeItem(at: directory) }
+        shareTemporaryDirectory = nil
+    }
+
+    private func setExpanded(_ expanded: Bool, tapped: Bool) {
+        if tapped { if expanded { haptics.playOpen() } else { haptics.playClose() } }
+        withAnimation(transitionAnimation) { progress = expanded ? 1 : 0 }
+    }
+}
+
+// Use displacement from the initial touch so returning to that point releases
+// the previous direction. A smooth weight keeps the change of direction continuous.
+private struct PlayerDragMetrics {
+    enum Outcome: Equatable { case restore, toggle, page(forward: Bool) }
+
+    let expanded: Bool
+    let allowsPaging: Bool
+    let pageWidth: CGFloat
+    let verticalDistance: CGFloat
+
+    func motion(for translation: CGSize) -> CGSize {
+        let horizontal = allowsPaging ? translation.width : 0
+        let vertical = expanded ? max(0, translation.height) : min(0, translation.height)
+        let total = abs(horizontal) + abs(vertical)
+        guard total > 0 else { return .zero }
+        let fraction = abs(horizontal) / total
+        let weight = fraction * fraction * (3 - 2 * fraction)
+        return CGSize(width: horizontal * (0.55 + 0.45 * weight),
+                      height: vertical * (1 - 0.45 * weight))
+    }
+
+    func outcome(translation: CGSize, predicted: CGSize) -> Outcome {
+        let actual = motion(for: translation)
+        let projected = motion(for: predicted)
+        let horizontal = intent(actual.width, projected.width, threshold: min(80, max(42, pageWidth * 0.18)))
+        let vertical = intent(actual.height, projected.height, threshold: min(95, max(52, verticalDistance * 0.18)))
+        if horizontal >= 1, horizontal > vertical { return .page(forward: actual.width < 0) }
+        return vertical >= 1 ? .toggle : .restore
+    }
+
+    private func intent(_ actual: CGFloat, _ projected: CGFloat, threshold: CGFloat) -> CGFloat {
+        guard abs(actual) >= 12 else { return 0 }
+        let projection = actual.sign == projected.sign ? abs(projected) : 0
+        let boost = min(threshold * 0.65, max(0, projection - abs(actual)))
+        return (abs(actual) + boost) / threshold
+    }
+}
+
+private struct ShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private struct MiniNeighborCard: View {
+    let track: Track
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    var body: some View {
+        HStack(spacing: 10) {
+            TrackArtwork(track: track, library: library, player: player, size: 44, corner: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.system(size: 15, weight: .bold)).lineLimit(1)
+                Text(track.artist).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            PlayPauseGlyph(playing: player.isPlaying).frame(width: 23, height: 23).frame(width: 40, height: 44)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+private struct NowPlayingProgress: View {
+    @ObservedObject var player: PlayerStore
+    @ObservedObject private var clock: PlaybackClock
+    let isActive: Bool
+    @State private var editing = false
+    @State private var sliderValue: Double = 0
+
+    init(player: PlayerStore, isActive: Bool) {
+        self.player = player
+        self.clock = player.clock
+        self.isActive = isActive
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: !isActive || !player.isPlaying || editing)) { _ in
+            let duration = player.duration.isFinite ? max(0, player.duration) : 0
+            let position = min(duration, max(0, editing ? sliderValue : player.displayPosition))
+            VStack(spacing: 3) {
+                Slider(value: Binding(get: { position }, set: { value in
+                    sliderValue = value
+                    // VoiceOver can adjust a slider without beginning a drag.
+                    if !editing { player.seek(value) }
+                }), in: 0...max(duration, 1), onEditingChanged: { active in
+                    if active { sliderValue = player.displayPosition; editing = true }
+                    else if editing { editing = false; player.seek(sliderValue) }
+                })
+                .disabled(duration <= 0)
+                .tint(nowPlayingAccent)
+                .accessibilityLabel("Позиция воспроизведения")
+                .accessibilityValue("\(timeString(position)) из \(timeString(duration))")
+                HStack {
+                    Text(timeString(position)); Spacer()
+                    Text("−" + timeString(max(0, duration - position)))
+                }.font(.caption.monospacedDigit()).foregroundColor(.secondary).accessibilityHidden(true)
+            }
+        }
+    }
+}

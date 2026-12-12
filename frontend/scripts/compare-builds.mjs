@@ -36,6 +36,8 @@ async function serve(directory) {
         sync_running: false,
         last_sync: null,
       });
+    if (url.pathname === '/api/tracks/snapshot')
+      return json({ items: tracks, total: tracks.length });
     if (url.pathname === '/api/tracks') {
       const offset = Number(url.searchParams.get('offset'));
       const limit = Number(url.searchParams.get('limit'));

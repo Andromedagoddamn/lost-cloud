@@ -1,0 +1,75 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+/* Begin PBXBuildFile section */
+  A10000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* AppDelegate.swift */; };
+  A1000000000000000000000A /* NativeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* NativeViews.swift */; };
+  A1000000000000000000000B /* NativeAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B /* NativeAPI.swift */; };
+  A1000000000000000000000C /* NativePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000C /* NativePlayer.swift */; };
+  A1000000000000000000000D /* NativeExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* NativeExtras.swift */; };
+  A1000000000000000000000E /* NativeEqualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* NativeEqualizer.swift */; };
+  A1000000000000000000000F /* NativeKaraoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* NativeKaraoke.swift */; };
+  A10000000000000000000010 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* Assets.xcassets */; };
+  A10000000000000000000011 /* ListeningTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011; };
+  A10000000000000000000012 /* NativeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012; };
+  A10000000000000000000013 /* NativeArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013; };
+  A10000000000000000000014 /* NativeNowPlaying.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014; };
+  A10000000000000000000015 /* PlayerTransitionHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015; };
+  A10000000000000000000016 /* NativeLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016; };
+  A10000000000000000000017 /* BrowserSearch.js in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017; };
+/* End PBXBuildFile section */
+/* Begin PBXFileReference section */
+  A20000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+  A20000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+  A20000000000000000000005 /* LostCloud.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LostCloud.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  A2000000000000000000000A /* NativeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeViews.swift; sourceTree = "<group>"; };
+  A2000000000000000000000B /* NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAPI.swift; sourceTree = "<group>"; };
+  A2000000000000000000000C /* NativePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayer.swift; sourceTree = "<group>"; };
+  A2000000000000000000000D /* NativeExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeExtras.swift; sourceTree = "<group>"; };
+  A2000000000000000000000E /* NativeEqualizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEqualizer.swift; sourceTree = "<group>"; };
+  A2000000000000000000000F /* NativeKaraoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeKaraoke.swift; sourceTree = "<group>"; };
+  A20000000000000000000010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+  A20000000000000000000011 /* ListeningTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningTracker.swift; sourceTree = "<group>"; };
+  A20000000000000000000012 /* NativeSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSearch.swift; sourceTree = "<group>"; };
+  A20000000000000000000013 /* NativeArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeArtwork.swift; sourceTree = "<group>"; };
+  A20000000000000000000014 /* NativeNowPlaying.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeNowPlaying.swift; sourceTree = "<group>"; };
+  A20000000000000000000015 /* PlayerTransitionHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransitionHaptics.swift; sourceTree = "<group>"; };
+  A20000000000000000000016 /* NativeLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLyrics.swift; sourceTree = "<group>"; };
+  A20000000000000000000017 /* BrowserSearch.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserSearch.js; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+/* Begin PBXFrameworksBuildPhase section */
+  A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+/* Begin PBXGroup section */
+  A40000000000000000000001 = {isa = PBXGroup; children = (A40000000000000000000002 /* LostCloud */, A40000000000000000000003 /* Products */,); sourceTree = "<group>"; };
+  A40000000000000000000002 /* LostCloud */ = {isa = PBXGroup; children = (A20000000000000000000001 /* object */, A20000000000000000000004 /* object */, A2000000000000000000000A /* NativeViews.swift */, A2000000000000000000000B /* NativeAPI.swift */, A2000000000000000000000C /* NativePlayer.swift */, A2000000000000000000000D /* NativeExtras.swift */, A2000000000000000000000E /* NativeEqualizer.swift */, A2000000000000000000000F /* NativeKaraoke.swift */, A20000000000000000000010 /* Assets.xcassets */, A20000000000000000000011, A20000000000000000000012, A20000000000000000000013, A20000000000000000000014, A20000000000000000000015, A20000000000000000000016, A20000000000000000000017,); path = LostCloud; sourceTree = "<group>"; };
+  A40000000000000000000003 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000005 /* object */,); name = Products; sourceTree = "<group>"; };
+/* End PBXGroup section */
+/* Begin PBXNativeTarget section */
+  A50000000000000000000001 /* LostCloud */ = {isa = PBXNativeTarget; buildConfigurationList = A90000000000000000000002; buildPhases = (A60000000000000000000001 /* object */, A30000000000000000000001 /* object */, A60000000000000000000002 /* object */,); buildRules = (); dependencies = (); name = LostCloud; productName = LostCloud; productReference = A20000000000000000000005; productType = "com.apple.product-type.application"; };
+/* End PBXNativeTarget section */
+/* Begin PBXProject section */
+  A70000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1500; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 15.0; }; }; }; buildConfigurationList = A90000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = ru; hasScannedForEncodings = 0; knownRegions = (ru, en, Base,); mainGroup = A40000000000000000000001; productRefGroup = A40000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001 /* object */,); };
+/* End PBXProject section */
+/* Begin PBXSourcesBuildPhase section */
+  A60000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* object */, A1000000000000000000000A, A1000000000000000000000B, A1000000000000000000000C, A1000000000000000000000D, A1000000000000000000000E, A1000000000000000000000F, A10000000000000000000011, A10000000000000000000012, A10000000000000000000013, A10000000000000000000014, A10000000000000000000015, A10000000000000000000016,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+/* Begin PBXResourcesBuildPhase section */
+  A60000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010, A10000000000000000000017,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+/* Begin XCBuildConfiguration section */
+  A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug; };
+  A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Release; };
+  A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+  A80000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+/* End XCBuildConfiguration section */
+/* Begin XCConfigurationList section */
+  A90000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000001 /* object */, A80000000000000000000002 /* object */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A90000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000003 /* object */, A80000000000000000000004 /* object */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+ };
+ rootObject = A70000000000000000000001;
+}
