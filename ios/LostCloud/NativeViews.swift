@@ -125,7 +125,7 @@ private struct NativeNavigation<Content: View>: View {
                     if player.current != nil {
                         Color.clear.frame(height: 76)
                             .background(GeometryReader { proxy in
-                                Color.clear.preference(key: MiniPlayerFrameKey.self, value: isActive ? proxy.frame(in: .named("playerRoot")) : .zero)
+                                Color.clear.preference(key: MiniPlayerFrameKey.self, value: isActive ? proxy.frame(in: .global) : .zero)
                             })
                     }
                 }

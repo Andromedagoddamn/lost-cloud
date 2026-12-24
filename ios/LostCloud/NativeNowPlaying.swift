@@ -44,7 +44,7 @@ struct PlayerTransition: View {
         GeometryReader { geo in
             if let track = player.current {
                 let size = geo.size
-                let rootOrigin = geo.frame(in: .named("playerRoot")).origin
+                let rootOrigin = geo.frame(in: .global).origin
                 let localMini = CGRect(
                     x: miniFrame.minX - rootOrigin.x,
                     y: miniFrame.minY - rootOrigin.y,
