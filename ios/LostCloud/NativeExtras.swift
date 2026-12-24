@@ -523,7 +523,7 @@ private struct ExtrasStatisticsKey: Equatable, Hashable {
     let period: ExtrasListeningPeriod
 }
 
-private struct ExtrasListeningStatistics: Codable {
+private struct ExtrasListeningStatistics: Codable, Sendable {
     let totals: ExtrasListeningTotals
     let daily: [ExtrasListeningDay]
     let topTracks: [ExtrasListeningTrack]
@@ -541,18 +541,18 @@ private struct ExtrasListeningStatistics: Codable {
     }
 }
 
-private struct ExtrasListeningTotals: Codable {
+private struct ExtrasListeningTotals: Codable, Sendable {
     let count: Int
     let seconds: Int
 }
 
-private struct ExtrasListeningDay: Codable {
+private struct ExtrasListeningDay: Codable, Sendable {
     let date: String
     let count: Int
     let seconds: Int
 }
 
-private struct ExtrasListeningTrack: Codable, Identifiable {
+private struct ExtrasListeningTrack: Codable, Identifiable, Sendable {
     let trackID: String
     let count: Int
     let seconds: Int
@@ -607,11 +607,15 @@ private final class StatisticsCache {
         return decoded
     }
 
+    private let memoryQueue = DispatchQueue(label: "LostCloud.stats.disk", qos: .utility)
+
     func store(_ stats: ExtrasListeningStatistics, for key: ExtrasStatisticsKey) {
         memory[key] = stats
         let url = fileURL(for: key)
-        if let data = try? JSONEncoder().encode(stats) {
-            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        memoryQueue.async {
+            if let data = try? JSONEncoder().encode(stats) {
+                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
         }
     }
 }
@@ -625,16 +629,24 @@ private func extrasDuration(_ seconds: Int) -> String {
     return "\(value) с"
 }
 
-private func extrasDay(_ value: String) -> String {
+private let extrasDayParser: DateFormatter = {
     let parser = DateFormatter()
     parser.locale = Locale(identifier: "en_US_POSIX")
     parser.timeZone = TimeZone(secondsFromGMT: 0)
     parser.dateFormat = "yyyy-MM-dd"
-    guard let date = parser.date(from: value) else { return value }
+    return parser
+}()
+
+private let extrasDayDisplay: DateFormatter = {
     let formatter = DateFormatter()
     formatter.timeZone = TimeZone(secondsFromGMT: 0)
     formatter.dateStyle = .medium
-    return formatter.string(from: date)
+    return formatter
+}()
+
+private func extrasDay(_ value: String) -> String {
+    guard let date = extrasDayParser.date(from: value) else { return value }
+    return extrasDayDisplay.string(from: date)
 }
 
 @MainActor

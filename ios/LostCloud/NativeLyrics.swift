@@ -874,7 +874,7 @@ private struct LyricsBackdrop: View {
                     .saturation(1.45)
                     .contrast(1.06)
                     .blur(radius: 66)
-                    .drawingGroup(opaque: false)
+                    .drawingGroup(opaque: true)
                 }
 
                 // Scrim guarantees effortless legibility even on pure-white album artwork.
@@ -953,10 +953,11 @@ private struct LyricsStageView: View {
     }
 
     var body: some View {
-        let interval = document.hasWordTimings ? 0.05 : 0.08
+        // Outer stage ticks at 10 Hz for line/interlude transitions; word-level illumination
+        // runs inside ActiveWordTimedLine so inactive blurred rows never re-render at 20 Hz.
         let shouldTick = document.synchronized && player.isPlaying
 
-        TimelineView(.periodic(from: .now, by: shouldTick ? interval : 3600)) { _ in
+        TimelineView(.periodic(from: .now, by: shouldTick ? 0.10 : 3600)) { _ in
             let position = player.displayPosition
             let active = document.activeIndex(at: position)
             let interlude = document.interlude(at: position)
@@ -992,7 +993,7 @@ private struct LyricsStageView: View {
                                     index: index,
                                     focusedIndex: focusedIndex,
                                     activeIndex: active,
-                                    position: position,
+                                    player: player,
                                     synchronized: document.synchronized,
                                     following: follow,
                                     isRegularWidth: isRegularWidth,
@@ -1084,7 +1085,7 @@ private struct LyricRowView: View {
     let index: Int
     let focusedIndex: Int?
     let activeIndex: Int?
-    let position: Double
+    let player: PlayerStore
     let synchronized: Bool
     let following: Bool
     let isRegularWidth: Bool
@@ -1142,9 +1143,7 @@ private struct LyricRowView: View {
                     .padding(.bottom, -4)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if isFocused, !line.words.isEmpty {
-                wordTimedText
-                    .font(.system(size: isRegularWidth ? 32 : 26, weight: .bold))
-                    .lineSpacing(4)
+                ActiveWordTimedLine(words: line.words, player: player, fontSize: isRegularWidth ? 32 : 26)
                     .shadow(color: .white.opacity(0.22), radius: 10, y: 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -1166,17 +1165,27 @@ private struct LyricRowView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: following)
         .contentShape(Rectangle())
     }
+}
 
-    private var wordTimedText: Text {
-        let now = position + 0.08
-        return line.words.enumerated().reduce(Text("")) { partial, pair in
-            let (idx, word) = pair
-            let nextStart = idx + 1 < line.words.count ? line.words[idx + 1].start : nil
-            let end = word.end ?? nextStart ?? (word.start + 0.35)
-            let span = max(0.12, end - word.start)
-            let progress = min(1, max(0, (now - word.start) / span))
-            let opacity = 0.40 + 0.60 * progress
-            return partial + Text(word.text).tracking(-0.35).foregroundColor(.white.opacity(opacity))
+private struct ActiveWordTimedLine: View {
+    let words: [LyricWord]
+    @ObservedObject var player: PlayerStore
+    let fontSize: CGFloat
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.04, paused: !player.isPlaying)) { _ in
+            let now = player.displayPosition + 0.08
+            words.enumerated().reduce(Text("")) { partial, pair in
+                let (idx, word) = pair
+                let nextStart = idx + 1 < words.count ? words[idx + 1].start : nil
+                let end = word.end ?? nextStart ?? (word.start + 0.35)
+                let span = max(0.12, end - word.start)
+                let progress = min(1, max(0, (now - word.start) / span))
+                let opacity = 0.40 + 0.60 * progress
+                return partial + Text(word.text).tracking(-0.35).foregroundColor(.white.opacity(opacity))
+            }
+            .font(.system(size: fontSize, weight: .bold))
+            .lineSpacing(4)
         }
     }
 }
@@ -1262,7 +1271,7 @@ private struct LyricsScrubber: View {
     }
 
     var body: some View {
-        TimelineView(.animation(paused: !player.isPlaying && !dragging)) { _ in
+        TimelineView(.animation(minimumInterval: dragging ? nil : 0.10, paused: !player.isPlaying && !dragging)) { _ in
             let duration = player.duration.isFinite ? max(0, player.duration) : 0
             let rawPosition = duration > 0
                 ? min(duration, max(0, dragging ? dragProgress * duration : player.displayPosition))

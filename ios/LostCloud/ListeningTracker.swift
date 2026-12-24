@@ -4,7 +4,7 @@ import Foundation
 /// Stores completed listening intervals until the corresponding server accepts them.
 @MainActor
 final class ListeningTracker: ObservableObject {
-    private struct Event: Codable {
+    private struct Event: Codable, Sendable {
         let eventID: String
         let trackID: String
         let startedAt: String
@@ -34,6 +34,8 @@ final class ListeningTracker: ObservableObject {
     private var pending: [Event]
     private var flushing = false
     private let key = "lostcloud.native.listeningEvents"
+    private let isoFormatter = ISO8601DateFormatter()
+    private let diskQueue = DispatchQueue(label: "LostCloud.listening.disk", qos: .utility)
 
     init(player: PlayerStore, library: LibraryStore) {
         self.library = library
@@ -55,7 +57,7 @@ final class ListeningTracker: ObservableObject {
         guard playing, let track = track else { finish(); return }
         if interval?.trackID != track.id || interval?.server != library.serverURL.absoluteString {
             finish()
-            interval = Interval(id: UUID().uuidString, trackID: track.id, startedAt: ISO8601DateFormatter().string(from: Date()), server: library.serverURL.absoluteString)
+            interval = Interval(id: UUID().uuidString, trackID: track.id, startedAt: isoFormatter.string(from: Date()), server: library.serverURL.absoluteString)
         }
     }
     private func tick(_ position: Double) {
@@ -80,7 +82,13 @@ final class ListeningTracker: ObservableObject {
         Task { await flush() }
     }
     private func persist() {
-        if let data = try? JSONEncoder().encode(pending) { UserDefaults.standard.set(data, forKey: key) }
+        let snapshot = pending
+        let storageKey = key
+        diskQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: storageKey)
+            }
+        }
     }
     private func flush() async {
         guard !flushing else { return }

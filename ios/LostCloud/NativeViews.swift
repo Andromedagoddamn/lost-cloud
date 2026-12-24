@@ -160,6 +160,7 @@ private struct LibraryScreen: View {
     @State private var displayed: [Track]
     @State private var displayedIndex: [String: Int]
     @State private var isFiltering = false
+    @State private var lastPrefetchIndex = -100
     @State private var artworkPrefetchTask: Task<Void, Never>?
     @State private var filteringTask: Task<Void, Never>?
     @State private var toDelete: Track?
@@ -238,18 +239,20 @@ private struct LibraryScreen: View {
             displayed = result
             displayedIndex = Dictionary(result.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
             isFiltering = false
-            prefetchArtwork(around: 0)
+            prefetchArtwork(around: 0, force: true)
         }
     }
 
-    private func prefetchArtwork(around index: Int) {
-        artworkPrefetchTask?.cancel()
+    private func prefetchArtwork(around index: Int, force: Bool = false) {
         guard displayed.indices.contains(index) else { return }
+        if !force && abs(index - lastPrefetchIndex) < 6 { return }
+        lastPrefetchIndex = index
+        artworkPrefetchTask?.cancel()
         let end = min(displayed.count, index + 25)
         let start = max(0, index - 6)
         let nearby = Array(displayed[index..<end]) + Array(displayed[start..<index].reversed())
         artworkPrefetchTask = Task {
-            do { try await Task.sleep(nanoseconds: 35_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
             guard !Task.isCancelled else { return }
             await ArtworkPrefetch.warm(nearby, library: library, player: player)
         }
@@ -298,8 +301,20 @@ private struct LibraryScreen: View {
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 } else {
                     ForEach(displayed) { track in
+                        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
                         Button { cancelStation(); player.play(track, within: displayed, using: library) } label: {
-                            TrackRow(track: track, library: library, player: player)
+                            TrackRowCell(
+                                trackID: track.id,
+                                title: track.title,
+                                artist: track.artist,
+                                duration: track.duration,
+                                isCurrent: player.current?.id == track.id,
+                                isPlaying: player.current?.id == track.id && player.isPlaying,
+                                isOffline: player.isOffline(track),
+                                isDownloading: player.downloadingIDs.contains(track.id),
+                                artworkLocal: urls.local,
+                                artworkRemote: urls.remote
+                            ).equatable()
                         }
                         .buttonStyle(.plain)
                         .onAppear {
@@ -338,7 +353,7 @@ private struct LibraryScreen: View {
         .onChange(of: sort) { _ in updateDisplayed() }
         .onChange(of: offlineOnly) { _ in updateDisplayed() }
         .onChange(of: library.tracks) { _ in updateDisplayed() }
-        .onChange(of: player.offlineTracks) { _ in updateDisplayed() }
+        .onChange(of: player.offlineTracks) { _ in if offlineOnly { updateDisplayed() } }
         .onChange(of: player.current?.id) { _ in if stationLoading { cancelStation() } }
         .onChange(of: library.serverURL) { _ in if stationLoading { cancelStation() } }
         .refreshable { await library.refresh() }
@@ -395,25 +410,55 @@ private struct EmptyLibrary: View {
     }
 }
 
+/// Pure value-type list cell so SwiftUI skips diffing unchanged rows during 120 Hz scrolling.
+struct TrackRowCell: View, Equatable {
+    let trackID: String
+    let title: String
+    let artist: String
+    let duration: Double?
+    let isCurrent: Bool
+    let isPlaying: Bool
+    let isOffline: Bool
+    let isDownloading: Bool
+    let artworkLocal: URL?
+    let artworkRemote: URL?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            DirectTrackArtwork(trackID: trackID, local: artworkLocal, remote: artworkRemote)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium)).lineLimit(1).foregroundColor(isCurrent ? accent : .primary)
+                HStack(spacing: 5) {
+                    Text(artist).lineLimit(1)
+                    if isOffline { Image(systemName: "arrow.down.circle.fill").font(.caption2).accessibilityLabel("На устройстве") }
+                }.font(.subheadline).foregroundColor(.secondary)
+            }
+            Spacer(minLength: 4)
+            if isDownloading { ProgressView() }
+            else if isPlaying { Image(systemName: "waveform").foregroundColor(accent) }
+            else if let duration, duration > 0 { Text(timeString(duration)).font(.caption.monospacedDigit()).foregroundColor(.secondary) }
+        }.padding(.vertical, 5).contentShape(Rectangle())
+    }
+}
+
 struct TrackRow: View {
     let track: Track
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: PlayerStore
     var body: some View {
-        HStack(spacing: 12) {
-            TrackArtwork(track: track, library: library, player: player)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(track.title).font(.body.weight(.medium)).lineLimit(1).foregroundColor(player.current?.id == track.id ? accent : .primary)
-                HStack(spacing: 5) {
-                    Text(track.artist).lineLimit(1)
-                    if player.isOffline(track) { Image(systemName: "arrow.down.circle.fill").font(.caption2).accessibilityLabel("На устройстве") }
-                }.font(.subheadline).foregroundColor(.secondary)
-            }
-            Spacer(minLength: 4)
-            if player.downloadingIDs.contains(track.id) { ProgressView() }
-            else if player.current?.id == track.id && player.isPlaying { Image(systemName: "waveform").foregroundColor(accent) }
-            else if let duration = track.duration, duration > 0 { Text(timeString(duration)).font(.caption.monospacedDigit()).foregroundColor(.secondary) }
-        }.padding(.vertical, 5).contentShape(Rectangle())
+        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+        TrackRowCell(
+            trackID: track.id,
+            title: track.title,
+            artist: track.artist,
+            duration: track.duration,
+            isCurrent: player.current?.id == track.id,
+            isPlaying: player.current?.id == track.id && player.isPlaying,
+            isOffline: player.isOffline(track),
+            isDownloading: player.downloadingIDs.contains(track.id),
+            artworkLocal: urls.local,
+            artworkRemote: urls.remote
+        ).equatable()
     }
 }
 
@@ -437,7 +482,7 @@ struct TrackActions: View {
         }
         if let delete = delete {
             Button(role: .destructive, action: delete) { Label("Удалить из архива", systemImage: "trash") }
-        } else if !library.tracks.contains(where: { $0.id == track.id }) {
+        } else if library.track(withID: track.id) == nil {
             Button { Task { await library.save(track) } } label: { Label("Добавить в архив", systemImage: "plus") }
         }
     }

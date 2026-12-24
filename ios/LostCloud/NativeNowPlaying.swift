@@ -83,10 +83,12 @@ struct PlayerTransition: View {
                 let miniPlayX = miniPlayRight - miniPlayWidth / 2
                 let miniTextX = miniArtX + 22 + 10
                 let miniTextWidth = max(40, miniPlayRight - miniPlayWidth - 8 - miniTextX)
-                let currentArtSize = mix(44, artSize, p)
+                let artScale = mix(44 / max(1, artSize), 1.0, p)
+                let textScale = mix(15.0 / 23.0, 1.0, p)
                 let currentTextWidth = mix(miniTextWidth, detailWidth, p)
                 let currentTextX = mix(miniTextX + miniTextWidth / 2, detailX, p)
                 let currentTitleY = mix(miniCenterY, titleY, p)
+                let showCurtainMask = p > 0.85 && abs(miniOffset) > 0.5
 
                 ZStack {
                     Color(uiColor: .systemGroupedBackground)
@@ -103,10 +105,12 @@ struct PlayerTransition: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    RoundedRectangle(cornerRadius: mix(18, 30, p), style: .continuous)
+                    // Keep constant cornerRadius on CABackdropLayer (.regularMaterial) so GPU never rebuilds blur masks mid-spring.
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(.regularMaterial)
                         .frame(width: miniWidth, height: miniHeight)
-                        .opacity(1 - p)
+                        .scaleEffect(1 + 0.03 * p)
+                        .opacity(max(0, 1 - p * 2.2))
                         .contentShape(Rectangle())
                         .gesture(dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) })
                         .accessibilityAction { setExpanded(true, tapped: true) }
@@ -117,7 +121,7 @@ struct PlayerTransition: View {
                         .position(x: miniCenterX + miniOffset * (1 - p), y: miniCenterY)
 
                     ZStack {
-                        if p > 0.85 {
+                        if showCurtainMask {
                             ForEach(0..<2, id: \.self) { side in
                                 let forward = side == 1
                                 if let neighbor = player.swipeNeighbor(forward: forward) {
@@ -130,8 +134,19 @@ struct PlayerTransition: View {
                                 }
                             }
                         }
-                        cover(track, size: currentArtSize, progress: p)
-                            .shadow(color: .black.opacity(0.20 * p), radius: 24 * p, y: 12 * p)
+                        // Pre-composited static-radius shadow faded via GPU alpha (never animate shadow radius).
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(Color.black)
+                            .frame(width: artSize, height: artSize)
+                            .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
+                            .opacity(p)
+                            .scaleEffect(artScale)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
+
+                        cover(track, size: artSize, progress: p)
+                            .scaleEffect(artScale)
                             .contentShape(Rectangle())
                             .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
                                 if expanded { player.toggle() }
@@ -146,16 +161,25 @@ struct PlayerTransition: View {
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
                     }
                     .frame(width: size.width, height: size.height)
-                    .mask {
-                        coverCurtains(center: artX, coverWidth: artSize, fadeWidth: curtainWidth,
-                                      viewportWidth: size.width, strength: curtainStrength)
-                    }
+                    .modifier(OptionalCoverCurtainMask(
+                        active: showCurtainMask,
+                        center: artX,
+                        coverWidth: artSize,
+                        fadeWidth: curtainWidth,
+                        viewportWidth: size.width,
+                        strength: curtainStrength
+                    ))
 
-                    VStack(alignment: .leading, spacing: mix(2, 4, p)) {
-                        Text(track.title).font(.system(size: mix(15, 23, p), weight: .bold)).lineLimit(p > 0.8 ? 2 : 1)
+                    // GPU-only scaleEffect avoids CoreText glyph re-rasterization across 60+ intermediate font sizes.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title)
+                            .font(.system(size: 23, weight: .bold))
+                            .lineLimit(p > 0.8 ? 2 : 1)
                             .allowsHitTesting(false)
                         Text(track.artist)
-                            .font(.system(size: mix(12, 16, p), weight: .medium)).foregroundColor(.secondary).lineLimit(1)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
                             .contentShape(Rectangle())
                             .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
                                 if expanded { artistTrack = track }
@@ -167,6 +191,8 @@ struct PlayerTransition: View {
                                 else { setExpanded(true, tapped: true) }
                             }
                     }
+                    .frame(width: currentTextWidth / max(0.2, textScale), alignment: .leading)
+                    .scaleEffect(textScale, anchor: .leading)
                     .frame(width: currentTextWidth, alignment: .leading)
                     .position(x: currentTextX + miniOffset * (1 - p), y: currentTitleY)
 
@@ -185,7 +211,7 @@ struct PlayerTransition: View {
                         .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
 
                     Group {
-                        NowPlayingProgress(player: player, isActive: p > 0.9).id(track.id)
+                        NowPlayingProgress(player: player, isActive: p > 0.98 && !dragTouchActive).id(track.id)
                             .frame(width: detailWidth).position(x: detailX, y: progressY)
                         HStack(spacing: min(14, max(2, (detailWidth - 244) / 4))) {
                             Menu {
@@ -286,26 +312,11 @@ struct PlayerTransition: View {
         .allowsHitTesting(player.current != nil)
     }
 
-    /// The mask is fixed to the artwork viewport while the covers slide underneath.
-    /// Fading into transparency also matches the player background in light mode.
-    private func coverCurtains(center: CGFloat, coverWidth: CGFloat, fadeWidth: CGFloat, viewportWidth: CGFloat, strength: CGFloat) -> some View {
-        let start = (center - coverWidth / 2) / viewportWidth
-        let end = (center + coverWidth / 2) / viewportWidth
-        let fade = fadeWidth / viewportWidth
-        return LinearGradient(stops: [
-            .init(color: .white.opacity(1 - strength), location: max(0, start - fade)),
-            .init(color: .white.opacity(1 - strength * 0.75), location: start - fade * 0.58),
-            .init(color: .white, location: start),
-            .init(color: .white, location: end),
-            .init(color: .white.opacity(1 - strength * 0.75), location: end + fade * 0.58),
-            .init(color: .white.opacity(1 - strength), location: min(1, end + fade))
-        ], startPoint: UnitPoint(x: 0, y: 0.5), endPoint: UnitPoint(x: 1, y: 0.5))
-    }
-
     private func cover(_ track: Track, size: CGFloat, progress: CGFloat) -> some View {
-        let corner = mix(8, 22, progress)
+        // Scaled down to 44 pt, corner 62 pt renders as ~8 pt; at full size it settles at 22 pt.
+        let corner = mix(min(64, size * 8 / 44), 22, progress)
         let pausedOverlay = player.isPlaying ? 0 : max(0, (progress - 0.65) / 0.35)
-        return TrackArtwork(track: track, library: library, player: player, size: size, corner: corner)
+        return TrackArtwork(track: track, library: library, player: player, size: size, corner: corner, preferredPixels: 1024)
             .overlay {
                 ZStack {
                     RoundedRectangle(cornerRadius: corner, style: .continuous).fill(.black.opacity(0.52))
@@ -539,7 +550,7 @@ private struct NowPlayingProgress: View {
     }
 
     var body: some View {
-        TimelineView(.animation(paused: !isActive || !player.isPlaying || editing)) { _ in
+        TimelineView(.animation(minimumInterval: 0.125, paused: !isActive || !player.isPlaying || editing)) { _ in
             let duration = player.duration.isFinite ? max(0, player.duration) : 0
             let position = min(duration, max(0, editing ? sliderValue : player.displayPosition))
             VStack(spacing: 3) {
@@ -560,6 +571,38 @@ private struct NowPlayingProgress: View {
                     Text("−" + timeString(max(0, duration - position)))
                 }.font(.caption.monospacedDigit()).foregroundColor(.secondary).accessibilityHidden(true)
             }
+        }
+    }
+}
+
+/// Applies the full-screen horizontal fade mask strictly during active cover paging so
+/// open/close springs never incur an offscreen Metal mask render pass.
+private struct OptionalCoverCurtainMask: ViewModifier {
+    let active: Bool
+    let center: CGFloat
+    let coverWidth: CGFloat
+    let fadeWidth: CGFloat
+    let viewportWidth: CGFloat
+    let strength: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active && viewportWidth > 0 {
+            let start = (center - coverWidth / 2) / viewportWidth
+            let end = (center + coverWidth / 2) / viewportWidth
+            let fade = fadeWidth / viewportWidth
+            content.mask {
+                LinearGradient(stops: [
+                    .init(color: .white.opacity(1 - strength), location: max(0, start - fade)),
+                    .init(color: .white.opacity(1 - strength * 0.75), location: start - fade * 0.58),
+                    .init(color: .white, location: start),
+                    .init(color: .white, location: end),
+                    .init(color: .white.opacity(1 - strength * 0.75), location: end + fade * 0.58),
+                    .init(color: .white.opacity(1 - strength), location: min(1, end + fade))
+                ], startPoint: UnitPoint(x: 0, y: 0.5), endPoint: UnitPoint(x: 1, y: 0.5))
+            }
+        } else {
+            content
         }
     }
 }

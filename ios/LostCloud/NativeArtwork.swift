@@ -147,10 +147,16 @@ private actor ArtworkPipeline {
             (pixels < 1024 ? images.image(key(for: url, pixels: 1024)) : nil)
     }
 
+    /// Returns an exact-resolution cached image or falls back to an already-decoded
+    /// 192 px thumbnail in RAM so expanding artwork never flashes a placeholder.
+    nonisolated static func cachedBestAvailable(for url: URL, pixels: Int) -> UIImage? {
+        cached(for: url, pixels: pixels) ?? (pixels > 192 ? images.image(key(for: url, pixels: 192)) : nil)
+    }
+
     /// Synchronous RAM + disk-cache hit for small thumbnails during cold launch so visible covers
     /// appear on frame 1 without flashing orange placeholders, without ever blocking rapid swipes later.
     nonisolated static func cachedOrDiskThumbnail(for url: URL, pixels: Int) -> UIImage? {
-        if let hit = cached(for: url, pixels: pixels) { return hit }
+        if let hit = cachedBestAvailable(for: url, pixels: pixels) { return hit }
         guard pixels <= 192,
               ProcessInfo.processInfo.systemUptime - launchedAt < 2.0,
               let bytes = ArtworkDisk.readSync(url),
@@ -160,7 +166,7 @@ private actor ArtworkPipeline {
     }
     private var flights: [Variant: Flight] = [:]
 
-    func image(for url: URL, pixels: Int) async -> UIImage? {
+    func image(for url: URL, pixels: Int, priority: TaskPriority = .userInitiated) async -> UIImage? {
         guard !Task.isCancelled else { return nil }
         if let image = Self.cached(for: url, pixels: pixels) { return image }
         let variant = Variant(url: url, pixels: pixels)
@@ -171,8 +177,8 @@ private actor ArtworkPipeline {
             flights[variant] = flight
             task = flight.task
         } else {
-            task = Task.detached(priority: .utility) {
-                guard let bytes = await ArtworkDataPipeline.shared.data(for: url), !Task.isCancelled,
+            task = Task.detached(priority: priority) {
+                guard let bytes = await ArtworkDataPipeline.shared.data(for: url, priority: priority), !Task.isCancelled,
                       let image = Self.decode(bytes, pixels: pixels) else { return nil }
                 return image
             }
@@ -231,7 +237,7 @@ private actor ArtworkDataPipeline {
     }()
     private var flights: [URL: Flight] = [:]
 
-    func data(for url: URL) async -> Data? {
+    func data(for url: URL, priority: TaskPriority = .userInitiated) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let user = UUID()
         let task: Task<Data?, Never>
@@ -241,7 +247,7 @@ private actor ArtworkDataPipeline {
             task = flight.task
         } else {
             let session = self.session
-            task = Task.detached(priority: .utility) { await Self.load(url, session: session) }
+            task = Task.detached(priority: priority) { await Self.load(url, session: session) }
             flights[url] = Flight(task: task, users: [user])
         }
         return await withTaskCancellationHandler(operation: {
@@ -327,11 +333,11 @@ private struct ArtworkImage<Placeholder: View>: View {
             }
         }
         .task(id: request) {
-            if let local = request.local, let image = ArtworkPipeline.cachedOrDiskThumbnail(for: local, pixels: request.pixels) {
+            if let local = request.local, let image = ArtworkPipeline.cached(for: local, pixels: request.pixels) {
                 displayed = (request, image)
                 return
             }
-            if request.local == nil, let remote = request.remote, let image = ArtworkPipeline.cachedOrDiskThumbnail(for: remote, pixels: request.pixels) {
+            if request.local == nil, let remote = request.remote, let image = ArtworkPipeline.cached(for: remote, pixels: request.pixels) {
                 displayed = (request, image)
                 return
             }
@@ -348,35 +354,58 @@ private struct ArtworkImage<Placeholder: View>: View {
     }
 }
 
+/// Stateless artwork view driven purely by resolved URLs (no ObservableObject overhead in scrolling lists).
+struct DirectTrackArtwork: View, Equatable {
+    let trackID: String
+    let local: URL?
+    let remote: URL?
+    var size: CGFloat = 56
+    var corner: CGFloat = 10
+    var preferredPixels: Int? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.trackID == rhs.trackID && lhs.local == rhs.local && lhs.remote == rhs.remote &&
+            lhs.size == rhs.size && lhs.corner == rhs.corner && lhs.preferredPixels == rhs.preferredPixels
+    }
+
+    var body: some View {
+        ArtworkImage(
+            request: ArtworkRequest(
+                identity: trackID,
+                local: local,
+                remote: remote,
+                pixels: preferredPixels ?? (size <= 72 ? 192 : 1024)
+            ),
+            placeholder:
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.92, green: 0.35, blue: 0.21).opacity(0.65), Color(red: 0.20, green: 0.13, blue: 0.25)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "music.note").font(.system(size: size * 0.28, weight: .semibold)).foregroundColor(.white.opacity(0.8))
+                }
+        )
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
 struct TrackArtwork: View {
     let track: Track
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: PlayerStore
     var size: CGFloat = 56
     var corner: CGFloat = 10
-
-    private var request: ArtworkRequest {
-        // A restored player item or an older offline manifest can have stale
-        // metadata even after the library has received a newer artwork URL.
-        let currentArtwork = library.track(withID: track.id)?.artworkURL ?? track.artworkURL
-        let remote: URL? = currentArtwork.flatMap { value in
-            guard !value.isEmpty else { return nil }
-            if let url = URL(string: value), url.scheme != nil { return url }
-            return URL(string: value, relativeTo: library.serverURL)?.absoluteURL
-        }
-        return ArtworkRequest(identity: track.id, local: player.offlineArtworkURL(for: track), remote: remote, pixels: size <= 72 ? 192 : 1024)
-    }
+    var preferredPixels: Int? = nil
 
     var body: some View {
-        ArtworkImage(request: request, placeholder:
-            ZStack {
-                LinearGradient(colors: [Color(red: 0.92, green: 0.35, blue: 0.21).opacity(0.65), Color(red: 0.20, green: 0.13, blue: 0.25)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: "music.note").font(.system(size: size * 0.28, weight: .semibold)).foregroundColor(.white.opacity(0.8))
-            }
+        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+        DirectTrackArtwork(
+            trackID: track.id,
+            local: urls.local,
+            remote: urls.remote,
+            size: size,
+            corner: corner,
+            preferredPixels: preferredPixels
         )
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .accessibilityHidden(true)
     }
 }
 
@@ -412,7 +441,7 @@ enum ArtworkPrefetch {
         await withTaskGroup(of: Void.self) { group in
             var next = 0
             func add(_ url: URL) {
-                group.addTask(priority: .utility) { _ = await ArtworkPipeline.shared.image(for: url, pixels: 192) }
+                group.addTask(priority: .utility) { _ = await ArtworkPipeline.shared.image(for: url, pixels: 192, priority: .utility) }
             }
             while next < min(4, unique.count) { add(unique[next]); next += 1 }
             while await group.next() != nil {

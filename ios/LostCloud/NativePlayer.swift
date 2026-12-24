@@ -175,7 +175,7 @@ final class PlayerStore: ObservableObject {
     private var isRestoring = false
     private let sessionWriterQueue = DispatchQueue(label: "LostCloud.playback.session", qos: .utility)
 
-    private struct SavedPlayback: Codable {
+    private struct SavedPlayback: Codable, Sendable {
         let server: String
         let track: Track
         let position: Double
@@ -187,7 +187,7 @@ final class PlayerStore: ObservableObject {
     private var librarySubscription: AnyCancellable?
     private var savingRemoteTrackIDs: Set<String> = []
 
-    private struct OfflineEntry: Codable {
+    private struct OfflineEntry: Codable, Sendable {
         let id: String
         let audioFile: String
         let artworkFile: String?
@@ -431,7 +431,12 @@ final class PlayerStore: ObservableObject {
     private func persistPlayback() {
         guard let track = current, let server = serverURL else { return }
         let value = SavedPlayback(server: server.absoluteString, track: track, position: max(0, elapsed))
-        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: playbackKey) }
+        let key = playbackKey
+        sessionWriterQueue.async {
+            if let data = try? JSONEncoder().encode(value) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
     }
 
     func toggle() {
@@ -637,17 +642,25 @@ final class PlayerStore: ObservableObject {
                 var entry = try await Self.prepareDownload(track: track, source: source, cover: cover, stage: stage, received: received)
                 try Task.checkCancellation()
                 guard let self = self, self.downloads[id]?.id == jobID else { return }
-                let bytes = Int64(Self.fileSize(stage.appendingPathComponent(entry.audioFile)))
-                if automatic && !self.pendingPins.contains(id) {
-                    guard bytes <= Self.audioLimit else { return }
-                    entry.automatic = true
-                    try JSONEncoder().encode(entry).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
-                }
                 let destination = directory.appendingPathComponent(Self.fileKey(id), isDirectory: true)
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
-                try FileManager.default.moveItem(at: stage, to: destination)
+                let markAutomatic = automatic && !self.pendingPins.contains(id)
+                let bytes: Int64 = try await Task.detached(priority: .utility) {
+                    let size = Int64(Self.fileSize(stage.appendingPathComponent(entry.audioFile)))
+                    if markAutomatic {
+                        guard size <= Self.audioLimit else { throw CancellationError() }
+                        var autoEntry = entry
+                        autoEntry.automatic = true
+                        try JSONEncoder().encode(autoEntry).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
+                    }
+                    if FileManager.default.fileExists(atPath: destination.path) {
+                        try FileManager.default.removeItem(at: destination)
+                    }
+                    try FileManager.default.moveItem(at: stage, to: destination)
+                    return size
+                }.value
+                try Task.checkCancellation()
+                guard let self = self, self.downloads[id]?.id == jobID else { return }
+                if markAutomatic { entry.automatic = true }
                 self.offlineEntries[id] = entry
                 self.offlineArtworkURLs[id] = Self.cachedArtworkURL(entry, folder: destination)
                 if entry.automatic == true {
@@ -1442,7 +1455,10 @@ final class PlayerStore: ObservableObject {
             asset = AVURLAsset(url: local)
             if automaticSizes[track.id] != nil {
                 lastUse[track.id] = Date()
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: local.deletingLastPathComponent().path)
+                let folderPath = local.deletingLastPathComponent().path
+                sessionWriterQueue.async {
+                    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: folderPath)
+                }
             }
         } else if !direct, let existingPreload = preloadStreams[track.id] {
             deckStream = existingPreload
@@ -1847,7 +1863,7 @@ final class PlayerStore: ObservableObject {
             filename.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\")) == nil && filename != "." && filename != ".."
     }
 
-    private static func fileSize(_ url: URL) -> UInt64 {
+    nonisolated private static func fileSize(_ url: URL) -> UInt64 {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         guard attributes?[.type] as? FileAttributeType == .typeRegular else { return 0 }
         return (attributes?[.size] as? NSNumber)?.uint64Value ?? 0

@@ -391,9 +391,10 @@ struct CachedTrackLyrics: Codable, Equatable {
 
 /// Lightweight on-disk LRU cache for lyrics so songs open instantaneously across app launches
 /// and remain readable offline.
-final class LyricsDiskStore {
+final class LyricsDiskStore: @unchecked Sendable {
     private let directory: URL
     private let maxEntries: Int
+    private let ioQueue = DispatchQueue(label: "LostCloud.lyrics.disk", qos: .utility)
 
     init(directory: URL, maxEntries: Int = 200) {
         self.directory = directory
@@ -416,30 +417,36 @@ final class LyricsDiskStore {
     }
 
     func load(for trackID: String) -> CachedTrackLyrics? {
-        let url = fileURL(for: trackID)
-        guard let data = try? Data(contentsOf: url),
-              let entry = try? JSONDecoder().decode(CachedTrackLyrics.self, from: data),
-              !entry.document.lines.isEmpty else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        return entry
+        ioQueue.sync {
+            let url = fileURL(for: trackID)
+            guard let data = try? Data(contentsOf: url),
+                  let entry = try? JSONDecoder().decode(CachedTrackLyrics.self, from: data),
+                  !entry.document.lines.isEmpty else { return nil }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            return entry
+        }
     }
 
     func save(_ entry: CachedTrackLyrics, for trackID: String) {
-        let url = fileURL(for: trackID)
-        guard let data = try? JSONEncoder().encode(entry) else { return }
-        #if os(iOS)
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        #else
-        try? data.write(to: url, options: .atomic)
-        #endif
-        trimIfNeeded(keeping: url)
+        ioQueue.async { [directory, maxEntries] in
+            let url = self.fileURL(for: trackID)
+            guard let data = try? JSONEncoder().encode(entry) else { return }
+            #if os(iOS)
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try? data.write(to: url, options: .atomic)
+            #endif
+            Self.trimIfNeeded(in: directory, maxEntries: maxEntries, keeping: url)
+        }
     }
 
     func remove(for trackID: String) {
-        try? FileManager.default.removeItem(at: fileURL(for: trackID))
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: self.fileURL(for: trackID))
+        }
     }
 
-    private func trimIfNeeded(keeping protectedURL: URL) {
+    private static func trimIfNeeded(in directory: URL, maxEntries: Int, keeping protectedURL: URL) {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
