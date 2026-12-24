@@ -518,15 +518,20 @@ private enum ExtrasListeningPeriod: String, CaseIterable, Identifiable {
     }
 }
 
-private struct ExtrasStatisticsKey: Equatable {
+private struct ExtrasStatisticsKey: Equatable, Hashable {
     let server: URL
     let period: ExtrasListeningPeriod
 }
 
-private struct ExtrasListeningStatistics: Decodable {
+private struct ExtrasListeningStatistics: Codable {
     let totals: ExtrasListeningTotals
     let daily: [ExtrasListeningDay]
     let topTracks: [ExtrasListeningTrack]
+
+    enum CodingKeys: String, CodingKey {
+        case totals, daily
+        case topTracks = "top_tracks"
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: ExtrasKey.self)
@@ -536,28 +541,78 @@ private struct ExtrasListeningStatistics: Decodable {
     }
 }
 
-private struct ExtrasListeningTotals: Decodable {
+private struct ExtrasListeningTotals: Codable {
     let count: Int
     let seconds: Int
 }
 
-private struct ExtrasListeningDay: Decodable {
+private struct ExtrasListeningDay: Codable {
     let date: String
     let count: Int
     let seconds: Int
 }
 
-private struct ExtrasListeningTrack: Decodable, Identifiable {
+private struct ExtrasListeningTrack: Codable, Identifiable {
     let trackID: String
     let count: Int
     let seconds: Int
     var id: String { trackID }
+
+    enum CodingKeys: String, CodingKey {
+        case trackID = "track_id"
+        case count, seconds
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: ExtrasKey.self)
         trackID = try values.field(String.self, "trackId", "track_id")
         count = try values.decode(Int.self, forKey: ExtrasKey("count"))
         seconds = try values.decode(Int.self, forKey: ExtrasKey("seconds"))
+    }
+}
+
+/// Caches statistics per (server, period) in memory and on disk so switching tabs
+/// or reopening the app never forces a reload unless the user pulls to refresh.
+@MainActor
+private final class StatisticsCache {
+    static let shared = StatisticsCache()
+    private var memory: [ExtrasStatisticsKey: ExtrasListeningStatistics] = [:]
+    private let folder: URL
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        folder = support.appendingPathComponent("LostCloudStats", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var excluded = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
+    }
+
+    private func fileURL(for key: ExtrasStatisticsKey) -> URL {
+        var hash: UInt64 = 14695981039346656037
+        for byte in "\(key.server.absoluteString)|\(key.period.rawValue)".utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return folder.appendingPathComponent(String(format: "%016llx.json", hash))
+    }
+
+    func cached(for key: ExtrasStatisticsKey) -> ExtrasListeningStatistics? {
+        if let hit = memory[key] { return hit }
+        let url = fileURL(for: key)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(ExtrasListeningStatistics.self, from: data) else { return nil }
+        memory[key] = decoded
+        return decoded
+    }
+
+    func store(_ stats: ExtrasListeningStatistics, for key: ExtrasStatisticsKey) {
+        memory[key] = stats
+        let url = fileURL(for: key)
+        if let data = try? JSONEncoder().encode(stats) {
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 }
 
@@ -590,6 +645,7 @@ struct StatisticsScreen: View {
     @State private var showAdditions = false
     @State private var selectedAddition: Double = 0
     @State private var additions: [ExtrasListeningDay] = []
+    @State private var loadedKey: ExtrasStatisticsKey?
     @State private var statistics: ExtrasListeningStatistics?
     @State private var selectedDay: Double = 0
     @State private var loading = false
@@ -657,7 +713,12 @@ struct StatisticsScreen: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Статистика")
-        .onAppear { additions = makeAdditions() }
+        .onAppear {
+            if additions.isEmpty && !store.tracks.isEmpty {
+                additions = makeAdditions()
+                selectedAddition = Double(max(0, additions.count - 1))
+            }
+        }
         .onChange(of: store.tracks) { _ in
             additions = makeAdditions()
             selectedAddition = Double(max(0, additions.count - 1))
@@ -667,6 +728,18 @@ struct StatisticsScreen: View {
         }
         .refreshable { await load() }
         .task(id: ExtrasStatisticsKey(server: store.serverURL, period: period)) {
+            let key = ExtrasStatisticsKey(server: store.serverURL, period: period)
+            if loadedKey == key, statistics != nil {
+                return
+            }
+            if let cached = StatisticsCache.shared.cached(for: key) {
+                loadedKey = key
+                statistics = cached
+                selectedDay = Double(max(0, cached.daily.count - 1))
+                error = nil
+                return
+            }
+            loadedKey = nil
             statistics = nil
             selectedDay = 0
             await load()
@@ -703,7 +776,7 @@ struct StatisticsScreen: View {
 
     @ViewBuilder
     private func topTrack(_ item: ExtrasListeningTrack) -> some View {
-        let track = store.tracks.first { String(describing: $0.id) == item.trackID }
+        let track = store.track(withID: item.trackID)
         VStack(alignment: .leading, spacing: 3) {
             Text(track?.title ?? "Трек недоступен")
             if let artist = track?.artist, !artist.isEmpty {
@@ -728,6 +801,9 @@ struct StatisticsScreen: View {
         do {
             let response: ExtrasListeningStatistics = try await store.request("/api/listening/statistics?days=\(requestedPeriod.rawValue)")
             guard requestID == currentID, server == store.serverURL, requestedPeriod == period, !Task.isCancelled else { return }
+            let key = ExtrasStatisticsKey(server: server, period: requestedPeriod)
+            StatisticsCache.shared.store(response, for: key)
+            loadedKey = key
             statistics = response
             selectedDay = Double(max(0, response.daily.count - 1))
         } catch {
