@@ -50,22 +50,42 @@ private final class ArtworkMemory: @unchecked Sendable {
 
 private actor ArtworkDisk {
     static let shared = ArtworkDisk()
-    private let root: URL
-    private var writes = 0
-
-    init() {
+    nonisolated private static let cacheRoot: URL = {
         var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LostCloudCovers", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
-        root = folder
+        return folder
+    }()
+    private let root: URL
+    private var writes = 0
+
+    init() {
+        root = Self.cacheRoot
+    }
+
+    nonisolated private static func fileURL(for url: URL) -> URL {
+        let hash = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return cacheRoot.appendingPathComponent(hash)
+    }
+
+    /// Fast synchronous disk lookup for cold-launch thumbnails already stored locally.
+    nonisolated static func readSync(_ url: URL) -> Data? {
+        if url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
+        guard url.scheme == "http" || url.scheme == "https" else { return nil }
+        let path = fileURL(for: url)
+        guard FileManager.default.fileExists(atPath: path.path),
+              let bytes = try? Data(contentsOf: path),
+              valid(bytes) else { return nil }
+        return bytes
     }
 
     private func file(_ url: URL) -> URL {
-        let hash = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return root.appendingPathComponent(hash)
+        Self.fileURL(for: url)
     }
 
     func read(_ url: URL) -> Data? {
@@ -124,6 +144,16 @@ private actor ArtworkPipeline {
     nonisolated static func cached(for url: URL, pixels: Int) -> UIImage? {
         images.image(key(for: url, pixels: pixels)) ??
             (pixels < 1024 ? images.image(key(for: url, pixels: 1024)) : nil)
+    }
+
+    /// Synchronous RAM + disk-cache hit for small thumbnails so visible covers
+    /// appear on frame 1 at cold launch without flashing orange placeholders.
+    nonisolated static func cachedOrDiskThumbnail(for url: URL, pixels: Int) -> UIImage? {
+        if let hit = cached(for: url, pixels: pixels) { return hit }
+        guard pixels <= 192, let bytes = ArtworkDisk.readSync(url),
+              let decoded = decode(bytes, pixels: pixels) else { return nil }
+        images.insert(decoded, key: key(for: url, pixels: pixels))
+        return decoded
     }
     private var flights: [Variant: Flight] = [:]
 
@@ -287,18 +317,18 @@ private struct ArtworkImage<Placeholder: View>: View {
         Group {
             if let displayed = displayed, displayed.request.sameSource(as: request) {
                 Image(uiImage: displayed.image).resizable().scaledToFill()
-            } else if let image = request.local.flatMap({ ArtworkPipeline.cached(for: $0, pixels: request.pixels) }) ?? request.remote.flatMap({ ArtworkPipeline.cached(for: $0, pixels: request.pixels) }) {
+            } else if let image = request.local.flatMap({ ArtworkPipeline.cachedOrDiskThumbnail(for: $0, pixels: request.pixels) }) ?? request.remote.flatMap({ ArtworkPipeline.cachedOrDiskThumbnail(for: $0, pixels: request.pixels) }) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 placeholder
             }
         }
         .task(id: request) {
-            if let local = request.local, let image = ArtworkPipeline.cached(for: local, pixels: request.pixels) {
+            if let local = request.local, let image = ArtworkPipeline.cachedOrDiskThumbnail(for: local, pixels: request.pixels) {
                 displayed = (request, image)
                 return
             }
-            if request.local == nil, let remote = request.remote, let image = ArtworkPipeline.cached(for: remote, pixels: request.pixels) {
+            if request.local == nil, let remote = request.remote, let image = ArtworkPipeline.cachedOrDiskThumbnail(for: remote, pixels: request.pixels) {
                 displayed = (request, image)
                 return
             }

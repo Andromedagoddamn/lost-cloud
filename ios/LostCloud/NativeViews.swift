@@ -32,10 +32,13 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
     @MainActor
     static func applyToWindows(_ appearance: AppAppearance) {
+        let bg: UIColor = appearance == .light ? .systemGroupedBackground : (appearance == .dark ? .black : .systemGroupedBackground)
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for window in windowScene.windows {
                 window.overrideUserInterfaceStyle = appearance.interfaceStyle
+                window.backgroundColor = bg
+                window.rootViewController?.view.backgroundColor = bg
             }
         }
     }
@@ -154,8 +157,9 @@ private struct LibraryScreen: View {
     @AppStorage("lostcloud.native.query") private var query = ""
     @State private var offlineOnly = false
     @AppStorage("lostcloud.native.sort") private var sort: TrackSort = .downloaded
-    @State private var displayed: [Track] = []
-    @State private var displayedIndex: [String: Int] = [:]
+    @State private var displayed: [Track]
+    @State private var displayedIndex: [String: Int]
+    @State private var isFiltering = false
     @State private var artworkPrefetchTask: Task<Void, Never>?
     @State private var filteringTask: Task<Void, Never>?
     @State private var toDelete: Track?
@@ -167,6 +171,16 @@ private struct LibraryScreen: View {
     @State private var stationLoading = false
     @State private var stationError: String?
     @State private var stationRequestID = UUID()
+
+    init(library: LibraryStore, player: PlayerStore) {
+        _library = ObservedObject(wrappedValue: library)
+        _player = ObservedObject(wrappedValue: player)
+        let savedQuery = UserDefaults.standard.string(forKey: "lostcloud.native.query") ?? ""
+        let savedSort = TrackSort(rawValue: UserDefaults.standard.string(forKey: "lostcloud.native.sort") ?? "") ?? .downloaded
+        let initial = Self.filteredTracks(library.tracks, query: savedQuery, sort: savedSort)
+        _displayed = State(initialValue: initial)
+        _displayedIndex = State(initialValue: Dictionary(initial.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }))
+    }
 
     private func startStation(_ track: Track) {
         stationTask?.cancel()
@@ -202,6 +216,13 @@ private struct LibraryScreen: View {
         let query = query
         let sort = sort
         filteringTask?.cancel()
+        if source.isEmpty {
+            displayed = []
+            displayedIndex = [:]
+            isFiltering = false
+            return
+        }
+        isFiltering = true
         filteringTask = Task {
             if !query.isEmpty { try? await Task.sleep(nanoseconds: 150_000_000) }
             guard !Task.isCancelled else { return }
@@ -216,6 +237,7 @@ private struct LibraryScreen: View {
             guard !Task.isCancelled else { return }
             displayed = result
             displayedIndex = Dictionary(result.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            isFiltering = false
             prefetchArtwork(around: 0)
         }
     }
@@ -269,9 +291,9 @@ private struct LibraryScreen: View {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundColor(.secondary).font(.footnote) }
             }
             Section {
-                if library.isLoading && library.tracks.isEmpty {
+                if library.isLoading && displayed.isEmpty && library.tracks.isEmpty {
                     HStack { Spacer(); ProgressView("Загружаем медиатеку…"); Spacer() }.padding(.vertical, 30)
-                } else if displayed.isEmpty {
+                } else if displayed.isEmpty && !isFiltering {
                     EmptyLibrary(offlineOnly: offlineOnly, searching: !query.isEmpty)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 } else {
@@ -304,7 +326,13 @@ private struct LibraryScreen: View {
         .navigationTitle("Медиатека")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Треки и исполнители")
-        .onAppear { updateDisplayed() }
+        .onAppear {
+            if displayed.isEmpty && !(offlineOnly ? player.offlineTracks : library.tracks).isEmpty {
+                updateDisplayed()
+            } else {
+                prefetchArtwork(around: 0)
+            }
+        }
         .onDisappear { artworkPrefetchTask?.cancel() }
         .onChange(of: query) { _ in updateDisplayed() }
         .onChange(of: sort) { _ in updateDisplayed() }

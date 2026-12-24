@@ -28,7 +28,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: windowScene)
         let saved = AppAppearance(rawValue: UserDefaults.standard.string(forKey: AppAppearance.storageKey) ?? "") ?? .system
         window.overrideUserInterfaceStyle = saved.interfaceStyle
-        window.rootViewController = UIHostingController(rootView: NativeRootView())
+        window.backgroundColor = saved == .light ? .systemGroupedBackground : .black
+        let controller = UIHostingController(rootView: NativeRootView())
+        controller.view.backgroundColor = window.backgroundColor
+        window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()
     }

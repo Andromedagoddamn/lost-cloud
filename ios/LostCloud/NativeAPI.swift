@@ -253,7 +253,10 @@ final class LibraryStore: ObservableObject {
         let saved = UserDefaults.standard.string(forKey: Self.addressKey)
         let preset = Bundle.main.object(forInfoDictionaryKey: "LostCloudServer") as? String
         serverURL = saved.flatMap(Self.parseServer) ?? preset.flatMap(Self.parseServer) ?? Self.defaultServer
-        loadCachedCatalog()
+        let cached = Self.readCache(for: serverURL)
+        if !cached.isEmpty {
+            tracks = cached
+        }
     }
 
     /// Changes and saves the server without starting a network request.
