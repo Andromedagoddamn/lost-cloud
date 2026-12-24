@@ -397,6 +397,7 @@ enum ArtworkLoader {
         return await ArtworkDataPipeline.shared.data(for: url)
     }
 
+    @MainActor
     static func urls(for track: Track, library: LibraryStore, player: PlayerStore) -> (local: URL?, remote: URL?) {
         let currentArtwork = library.track(withID: track.id)?.artworkURL ?? track.artworkURL
         let remote: URL? = currentArtwork.flatMap { value in

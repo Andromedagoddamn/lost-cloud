@@ -13,7 +13,7 @@ final class PlaybackClock: ObservableObject {
 }
 
 /// Encapsulates a single AVPlayer deck (active, pre-rolled standby, or outgoing crossfade).
-private final class PlaybackDeck {
+private final class PlaybackDeck: @unchecked Sendable {
     let id = UUID()
     let player = AVPlayer()
     let track: Track
