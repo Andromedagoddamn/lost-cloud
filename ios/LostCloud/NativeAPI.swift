@@ -237,6 +237,7 @@ final class LibraryStore: ObservableObject {
             latestRefresh &+= 1
             activeOperations = 0
             tracks = []
+            snapshotETag = nil
             loadCachedCatalog()
             status = nil
             errorMessage = nil
@@ -248,14 +249,16 @@ final class LibraryStore: ObservableObject {
     private var serverGeneration: UInt64 = 0
     private var latestRefresh: UInt64 = 0
     private var activeOperations = 0
+    private var snapshotETag: String?
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.addressKey)
         let preset = Bundle.main.object(forInfoDictionaryKey: "LostCloudServer") as? String
         serverURL = saved.flatMap(Self.parseServer) ?? preset.flatMap(Self.parseServer) ?? Self.defaultServer
         let cached = Self.readCache(for: serverURL)
-        if !cached.isEmpty {
-            tracks = cached
+        if !cached.tracks.isEmpty {
+            tracks = cached.tracks
+            snapshotETag = cached.etag
         }
     }
 
@@ -332,12 +335,15 @@ final class LibraryStore: ObservableObject {
         }
 
         do {
-            let next = try await loadLibrary(generation: generation, refreshID: refreshID)
-            guard isCurrentRefresh(generation, refreshID) else { return }
-            tracks = next
-            let origin = serverURL
-            let writer = cacheWriter
-            Task { await writer.write(next, for: origin, revision: refreshID) }
+            if let fetched = try await loadLibrary(generation: generation, refreshID: refreshID) {
+                guard isCurrentRefresh(generation, refreshID) else { return }
+                tracks = fetched.tracks
+                snapshotETag = fetched.etag
+                let origin = serverURL
+                let writer = cacheWriter
+                let etag = fetched.etag
+                Task { await writer.write(fetched.tracks, etag: etag, for: origin, revision: refreshID) }
+            }
         } catch {
             guard isCurrentRefresh(generation, refreshID), !isCancellation(error) else { return }
             failures.append("Коллекция: \(error.localizedDescription)")
@@ -369,20 +375,34 @@ final class LibraryStore: ObservableObject {
         let tracks: [Track]
     }
 
-    nonisolated private static var cacheURL: URL? {
+    nonisolated private static var binaryCacheURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("lostcloud-catalog.bin")
+    }
+
+    nonisolated private static var legacyCacheURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("lostcloud-catalog.json")
     }
 
-    nonisolated private static func readCache(for server: URL) -> [Track] {
-        guard let url = cacheURL, let data = try? Data(contentsOf: url),
-              let cache = try? JSONDecoder().decode(CachedCatalog.self, from: data),
-              cache.server == server.absoluteString else { return [] }
-        return cache.tracks
+    nonisolated private static func readCache(for server: URL) -> (tracks: [Track], etag: String?) {
+        let serverStr = server.absoluteString
+        if let url = binaryCacheURL, let data = try? Data(contentsOf: url),
+           let decoded = BinaryCatalog.decode(data), decoded.server == serverStr {
+            return (decoded.tracks, decoded.etag)
+        }
+        // One-time transparent migration from legacy JSON cache.
+        if let url = legacyCacheURL, let data = try? Data(contentsOf: url),
+           let cache = try? JSONDecoder().decode(CachedCatalog.self, from: data),
+           cache.server == serverStr {
+            return (cache.tracks, nil)
+        }
+        return ([], nil)
     }
 
-    nonisolated fileprivate static func writeCache(_ tracks: [Track], for server: URL) {
-        guard let url = cacheURL, let data = try? JSONEncoder().encode(CachedCatalog(server: server.absoluteString, tracks: tracks)) else { return }
+    nonisolated fileprivate static func writeCache(_ tracks: [Track], etag: String?, for server: URL) {
+        guard let url = binaryCacheURL else { return }
+        let data = BinaryCatalog.encode(server: server.absoluteString, etag: etag, tracks: tracks)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }
@@ -397,19 +417,53 @@ final class LibraryStore: ObservableObject {
                 Self.readCache(for: origin)
             }.value
             guard !Task.isCancelled, serverGeneration == generation,
-                  catalogRevision == revision, !cached.isEmpty else { return }
-            tracks = cached
+                  catalogRevision == revision, !cached.tracks.isEmpty else { return }
+            tracks = cached.tracks
+            snapshotETag = cached.etag
         }
     }
 
     private struct Acknowledgement: Decodable {}
 
-    private func loadLibrary(generation: UInt64, refreshID: UInt64) async throws -> [Track] {
-        do {
-            let snapshot: CatalogPage = try await request("/api/tracks/snapshot")
-            return snapshot.items
-        } catch NativeAPIError.server(let code, _) where code == 404 {
-            // Older servers only expose the paginated endpoint.
+    /// Fetches the library snapshot with conditional ETag (`If-None-Match`).
+    /// Returns `nil` on HTTP 304 Not Modified so the client skips JSON decode,
+    /// disk rewrite, and UI re-sort completely.
+    private func loadLibrary(generation: UInt64, refreshID: UInt64) async throws -> (tracks: [Track], etag: String?)? {
+        let origin = serverURL
+        if let destination = URL(string: "/api/tracks/snapshot", relativeTo: origin)?.absoluteURL,
+           nativeSameOrigin(origin, destination) {
+            var req = URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalCacheData)
+            req.httpMethod = "GET"
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let etag = snapshotETag, !tracks.isEmpty {
+                req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+            }
+            let (data, response) = try await URLSession.shared.data(
+                for: req, delegate: NativeRedirectDelegate(origin: origin)
+            )
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw NativeAPIError.invalidResponse }
+            if http.statusCode == 304 && !tracks.isEmpty {
+                return nil
+            }
+            if (200...299).contains(http.statusCode) {
+                let etag = http.value(forHTTPHeaderField: "ETag")
+                do {
+                    let snapshot = try await Task.detached(priority: .userInitiated) {
+                        try JSONDecoder().decode(CatalogPage.self, from: data)
+                    }.value
+                    return (snapshot.items, etag)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw NativeAPIError.invalidJSON
+                }
+            }
+            if http.statusCode != 404 {
+                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let message = (object?["detail"] as? String) ?? (object?["error"] as? String)
+                throw NativeAPIError.server(statusCode: http.statusCode, message: message)
+            }
         }
 
         var items: [Track] = []
@@ -423,7 +477,7 @@ final class LibraryStore: ObservableObject {
             guard page.total >= 0 else { throw NativeAPIError.invalidResponse }
             items.append(contentsOf: page.items)
             offset += page.items.count
-            if offset >= page.total { return items }
+            if offset >= page.total { return (items, nil) }
             guard !page.items.isEmpty else { throw NativeAPIError.incompleteCatalog }
         }
     }
@@ -565,12 +619,168 @@ enum TrackStation {
     }
 }
 
+/// Compact versioned binary format (`LCB1`) for near-instant cold-launch catalog loading.
+/// Interns `"available"` and `"/api/artwork/<id>"` via flag bits and verifies integrity with FNV-1a 64.
+enum BinaryCatalog {
+    private static let magic: UInt32 = 0x3242434C // "LCB2" (includes FNV-1a checksum + string interning)
+    private static let availAvailable = "available"
+    private static let artworkPrefix = "/api/artwork/"
+
+    @inline(__always)
+    private static func fnv1a64(_ ptr: UnsafePointer<UInt8>, count: Int) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        var i = 0
+        while i < count {
+            h ^= UInt64(ptr[i])
+            h &*= 1099511628211
+            i &+= 1
+        }
+        return h
+    }
+
+    static func encode(server: String, etag: String?, tracks: [Track]) -> Data {
+        var out = Data()
+        out.reserveCapacity(tracks.count * 320 + 64)
+
+        @inline(__always) func putU32(_ v: UInt32) {
+            var le = v.littleEndian; withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+        @inline(__always) func putU64(_ v: UInt64) {
+            var le = v.littleEndian; withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+        @inline(__always) func putI64(_ v: Int64) {
+            var le = v.littleEndian; withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+        @inline(__always) func putStr(_ s: String) {
+            var copy = s
+            copy.withUTF8 { buf in
+                var len = UInt32(buf.count)
+                while len >= 0x80 { out.append(UInt8((len & 0x7F) | 0x80)); len >>= 7 }
+                out.append(UInt8(len))
+                if let p = buf.baseAddress, buf.count > 0 { out.append(p, count: buf.count) }
+            }
+        }
+
+        putU32(magic)
+        putStr(server)
+        putStr(etag ?? "")
+        putU32(UInt32(tracks.count))
+        for t in tracks {
+            var flags: UInt32 = 0
+            if t.downloaded { flags |= 1 << 0 }
+            if t.duration != nil { flags |= 1 << 1 }
+            let isLocalArtwork = t.artworkURL == (artworkPrefix + t.id)
+            if isLocalArtwork {
+                flags |= 1 << 16
+            } else if t.artworkURL != nil {
+                flags |= 1 << 2
+            }
+            if t.permalinkURL != nil { flags |= 1 << 3 }
+            let isAvail = t.availability == availAvailable
+            if isAvail {
+                flags |= 1 << 17
+            } else if t.availability != nil {
+                flags |= 1 << 4
+            }
+            if t.addedAt != nil { flags |= 1 << 5 }
+            if t.downloadedAt != nil { flags |= 1 << 6 }
+            if t.likedAt != nil { flags |= 1 << 7 }
+            if t.releasedAt != nil { flags |= 1 << 8 }
+            if t.likesPosition != nil { flags |= 1 << 9 }
+            if let lo = t.localOnly { flags |= 1 << 10; if lo { flags |= 1 << 11 } }
+            if let lk = t.liked { flags |= 1 << 12; if lk { flags |= 1 << 13 } }
+            if let il = t.inLibrary { flags |= 1 << 14; if il { flags |= 1 << 15 } }
+            putU32(flags)
+            putStr(t.id)
+            putStr(t.title)
+            putStr(t.artist)
+            if let v = t.duration { putI64(Int64(bitPattern: v.bitPattern)) }
+            if !isLocalArtwork, let v = t.artworkURL { putStr(v) }
+            if let v = t.permalinkURL { putStr(v) }
+            if !isAvail, let v = t.availability { putStr(v) }
+            if let v = t.addedAt { putStr(v) }
+            if let v = t.downloadedAt { putStr(v) }
+            if let v = t.likedAt { putStr(v) }
+            if let v = t.releasedAt { putI64(Int64(v)) }
+            if let v = t.likesPosition { putI64(Int64(v)) }
+        }
+        let checksum = out.withUnsafeBytes { raw -> UInt64 in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+            return fnv1a64(base, count: raw.count)
+        }
+        putU64(checksum)
+        return out
+    }
+
+    static func decode(_ data: Data) -> (server: String, etag: String?, tracks: [Track])? {
+        data.withUnsafeBytes { raw in
+            guard raw.count >= 16, let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let payloadCount = raw.count - 8
+            var expectedChecksum: UInt64 = 0
+            memcpy(&expectedChecksum, base.advanced(by: payloadCount), 8)
+            guard UInt64(littleEndian: expectedChecksum) == fnv1a64(base, count: payloadCount) else { return nil }
+
+            var pos = 0
+            @inline(__always) func getU32() -> UInt32? {
+                guard pos &+ 4 <= payloadCount else { return nil }
+                var v: UInt32 = 0; memcpy(&v, base.advanced(by: pos), 4); pos &+= 4; return UInt32(littleEndian: v)
+            }
+            @inline(__always) func getI64() -> Int64? {
+                guard pos &+ 8 <= payloadCount else { return nil }
+                var v: Int64 = 0; memcpy(&v, base.advanced(by: pos), 8); pos &+= 8; return Int64(littleEndian: v)
+            }
+            @inline(__always) func getStr() -> String? {
+                var len = 0, shift = 0
+                while pos < payloadCount {
+                    let b = base[pos]; pos &+= 1
+                    len |= Int(b & 0x7F) << shift
+                    if (b & 0x80) == 0 { break }
+                    shift &+= 7
+                    if shift > 28 { return nil }
+                }
+                guard pos &+ len <= payloadCount else { return nil }
+                let s = String(decoding: UnsafeBufferPointer(start: base.advanced(by: pos), count: len), as: UTF8.self)
+                pos &+= len
+                return s
+            }
+
+            guard getU32() == magic, let server = getStr(), let etagRaw = getStr(), let count = getU32() else { return nil }
+            var tracks: [Track] = []
+            tracks.reserveCapacity(Int(count))
+            for _ in 0..<Int(count) {
+                guard let flags = getU32(), let id = getStr(), let title = getStr(), let artist = getStr() else { return nil }
+                let downloaded = (flags & (1 << 0)) != 0
+                let duration: Double? = (flags & (1 << 1)) != 0 ? getI64().map { Double(bitPattern: UInt64(bitPattern: $0)) } : nil
+                let artworkURL: String? = (flags & (1 << 16)) != 0 ? (artworkPrefix + id) : ((flags & (1 << 2)) != 0 ? getStr() : nil)
+                let permalinkURL: String? = (flags & (1 << 3)) != 0 ? getStr() : nil
+                let availability: String? = (flags & (1 << 17)) != 0 ? availAvailable : ((flags & (1 << 4)) != 0 ? getStr() : nil)
+                let addedAt: String? = (flags & (1 << 5)) != 0 ? getStr() : nil
+                let downloadedAt: String? = (flags & (1 << 6)) != 0 ? getStr() : nil
+                let likedAt: String? = (flags & (1 << 7)) != 0 ? getStr() : nil
+                let releasedAt: Int? = (flags & (1 << 8)) != 0 ? getI64().map { Int($0) } : nil
+                let likesPosition: Int? = (flags & (1 << 9)) != 0 ? getI64().map { Int($0) } : nil
+                let localOnly: Bool? = (flags & (1 << 10)) != 0 ? ((flags & (1 << 11)) != 0) : nil
+                let liked: Bool? = (flags & (1 << 12)) != 0 ? ((flags & (1 << 13)) != 0) : nil
+                let inLibrary: Bool? = (flags & (1 << 14)) != 0 ? ((flags & (1 << 15)) != 0) : nil
+                tracks.append(Track(
+                    id: id, title: title, artist: artist, duration: duration, downloaded: downloaded,
+                    artworkURL: artworkURL, permalinkURL: permalinkURL, availability: availability,
+                    addedAt: addedAt, downloadedAt: downloadedAt, likedAt: likedAt,
+                    releasedAt: releasedAt, likesPosition: likesPosition,
+                    localOnly: localOnly, liked: liked, inLibrary: inLibrary
+                ))
+            }
+            return (server, etagRaw.isEmpty ? nil : etagRaw, tracks)
+        }
+    }
+}
+
 /// Serializes catalog writes away from the main thread and ignores stale completions.
 private actor CatalogCacheWriter {
     private var latestRevision: UInt64 = 0
-    func write(_ tracks: [Track], for server: URL, revision: UInt64) {
+    func write(_ tracks: [Track], etag: String?, for server: URL, revision: UInt64) {
         guard revision >= latestRevision else { return }
         latestRevision = revision
-        LibraryStore.writeCache(tracks, for: server)
+        LibraryStore.writeCache(tracks, etag: etag, for: server)
     }
 }

@@ -1,6 +1,7 @@
 """Library metadata and explicit deletion."""
 
 import gzip
+import json
 from hashlib import blake2s
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -106,11 +107,106 @@ def library_routes(archive, sync, reads):
 
         def build():
             with db() as con:
+                con.row_factory = None
                 rows = con.execute(
                     f"SELECT {TRACK_FIELDS} FROM tracks WHERE {LIBRARY}{TRACK_ORDER}"
                 )
-                items = catalog_items(rows, audio_files, artwork_files)
-            body = JSONResponse({"items": items, "total": len(items)}).body
+                if not audio_files.symlinks and not artwork_files.symlinks:
+                    reg_audio = audio_files.regular
+                    reg_artwork = artwork_files.regular
+                    items = [
+                        {
+                            "id": tid,
+                            "title": title,
+                            "artist": artist,
+                            "duration": duration,
+                            "downloaded_at": downloaded_at,
+                            "added_at": added_at,
+                            "liked_at": liked_at,
+                            "released_at": released_at,
+                            "likes_position": likes_position,
+                            "availability": availability,
+                            "permalink_url": permalink_url,
+                            "local_only": local_only,
+                            "artwork_url": (
+                                f"/api/artwork/{tid}"
+                                if artwork_file in reg_artwork
+                                else (
+                                    artwork_source
+                                    if artwork_source
+                                    and artwork_source.startswith("https://i1.sndcdn.com/")
+                                    else None
+                                )
+                            ),
+                            "downloaded": audio_file in reg_audio,
+                        }
+                        for (
+                            tid,
+                            title,
+                            artist,
+                            duration,
+                            artwork_source,
+                            artwork_file,
+                            audio_file,
+                            downloaded_at,
+                            added_at,
+                            liked_at,
+                            released_at,
+                            likes_position,
+                            availability,
+                            permalink_url,
+                            local_only,
+                        ) in rows
+                    ]
+                else:
+                    con.row_factory = None
+                    items = [
+                        {
+                            "id": tid,
+                            "title": title,
+                            "artist": artist,
+                            "duration": duration,
+                            "downloaded_at": downloaded_at,
+                            "added_at": added_at,
+                            "liked_at": liked_at,
+                            "released_at": released_at,
+                            "likes_position": likes_position,
+                            "availability": availability,
+                            "permalink_url": permalink_url,
+                            "local_only": local_only,
+                            "artwork_url": (
+                                f"/api/artwork/{tid}"
+                                if artwork_files.contains(artwork_file)
+                                else (
+                                    artwork_source
+                                    if artwork_source
+                                    and artwork_source.startswith("https://i1.sndcdn.com/")
+                                    else None
+                                )
+                            ),
+                            "downloaded": audio_files.contains(audio_file),
+                        }
+                        for (
+                            tid,
+                            title,
+                            artist,
+                            duration,
+                            artwork_source,
+                            artwork_file,
+                            audio_file,
+                            downloaded_at,
+                            added_at,
+                            liked_at,
+                            released_at,
+                            likes_position,
+                            availability,
+                            permalink_url,
+                            local_only,
+                        ) in rows
+                    ]
+            body = json.dumps(
+                {"items": items, "total": len(items)}, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
             return body, gzip.compress(body, compresslevel=1, mtime=0), blake2s(body).hexdigest()
 
         body, compressed, digest = reads.get(key, build, revision=revision)

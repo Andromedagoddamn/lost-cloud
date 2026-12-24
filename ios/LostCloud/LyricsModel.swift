@@ -44,10 +44,28 @@ struct LyricsDocument: Equatable, Codable {
     }
 
     /// Returns the index of the active line with a gentle lookahead so highlights
-    /// and scroll motion land right on the vocal attack.
+    /// and scroll motion land right on the vocal attack. O(log N) binary search
+    /// when all lines carry timestamps (the standard synced path).
     func activeIndex(at position: Double, leadIn: Double = 0.22) -> Int? {
-        guard synchronized, position.isFinite else { return nil }
+        guard !lines.isEmpty, position.isFinite else { return nil }
         let target = max(0, position + leadIn)
+        // Fast O(log N) path: check endpoints to confirm timed document.
+        if lines[0].time != nil, lines[lines.count - 1].time != nil {
+            var lo = 0, hi = lines.count
+            while lo < hi {
+                let mid = (lo &+ hi) &>> 1
+                if let t = lines[mid].time {
+                    if t <= target { lo = mid &+ 1 } else { hi = mid }
+                } else {
+                    return linearActiveIndex(target: target)
+                }
+            }
+            return lo > 0 ? lo - 1 : nil
+        }
+        return linearActiveIndex(target: target)
+    }
+
+    private func linearActiveIndex(target: Double) -> Int? {
         var found: Int?
         for (index, line) in lines.enumerated() {
             guard let start = line.time else { continue }
@@ -63,11 +81,19 @@ struct LyricsDocument: Equatable, Codable {
     /// Detects an intro or mid-song instrumental break so the UI can show calm
     /// breathing interlude dots instead of freezing on a finished line.
     func interlude(at position: Double, leadIn: Double = 0.22) -> LyricInterlude? {
-        guard synchronized, position.isFinite else { return nil }
+        guard !lines.isEmpty, position.isFinite else { return nil }
         let target = max(0, position + leadIn)
 
-        guard let firstTimedIndex = lines.firstIndex(where: { $0.time != nil }),
-              let firstStart = lines[firstTimedIndex].time else { return nil }
+        var firstTimedIndex = -1
+        var firstStart = 0.0
+        for i in 0..<lines.count {
+            if let t = lines[i].time {
+                firstTimedIndex = i
+                firstStart = t
+                break
+            }
+        }
+        guard firstTimedIndex >= 0 else { return nil }
 
         // Intro gap before the first sung line.
         if target < firstStart {
@@ -82,11 +108,19 @@ struct LyricsDocument: Equatable, Codable {
         let current = lines[active]
         guard let currentStart = current.time else { return nil }
 
-        // Find the next timed line after the active one.
-        let nextPair: (Int, Double)? = lines[(active + 1)...].enumerated().compactMap { offset, line in
-            line.time.map { (active + 1 + offset, $0) }
-        }.first
-        guard let (nextIndex, nextStart) = nextPair else { return nil }
+        // Zero-allocation scan for the next timed line after the active one.
+        var nextIndex = -1
+        var nextStart = 0.0
+        var idx = active &+ 1
+        while idx < lines.count {
+            if let t = lines[idx].time {
+                nextIndex = idx
+                nextStart = t
+                break
+            }
+            idx &+= 1
+        }
+        guard nextIndex >= 0 else { return nil }
 
         // Estimate when the current line finishes if the source did not supply an explicit end time.
         let estimatedEnd: Double
@@ -95,7 +129,7 @@ struct LyricsDocument: Equatable, Codable {
         } else if let lastWordEnd = current.words.last?.end, lastWordEnd > currentStart {
             estimatedEnd = min(lastWordEnd, nextStart)
         } else {
-            let spokenEstimate = min(5.2, max(2.2, Double(current.text.count) * 0.085))
+            let spokenEstimate = min(5.2, max(2.2, Double(current.text.utf8.count) * 0.085))
             estimatedEnd = min(currentStart + spokenEstimate, nextStart)
         }
 
@@ -128,8 +162,21 @@ enum LyricsParser {
     }
 
     static func parse(_ raw: String?, fallback: String? = nil) -> LyricsDocument? {
-        if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if raw.contains("<tt") {
+        if let raw, raw.utf8.contains(where: { $0 > 32 }) {
+            let hasTT: Bool = {
+                var s = raw
+                return s.withUTF8 { b in
+                    guard b.count >= 3 else { return false }
+                    let lim = b.count &- 2
+                    var i = 0
+                    while i < lim {
+                        if b[i] == 60 && b[i &+ 1] == 116 && b[i &+ 2] == 116 { return true }
+                        i &+= 1
+                    }
+                    return false
+                }
+            }()
+            if hasTT {
                 let reader = TimedLyricsXML()
                 let parser = XMLParser(data: Data(raw.utf8))
                 parser.delegate = reader
@@ -150,74 +197,188 @@ enum LyricsParser {
         return fallback.flatMap { parse($0) }
     }
 
-    static func parseLRC(_ raw: String) -> [LyricLine] {
-        guard let lineStamp = try? NSRegularExpression(pattern: #"\[(\d{1,3}:\d{2}(?:\.\d+)?)\]"#),
-              let wordStamp = try? NSRegularExpression(pattern: #"<(\d{1,3}:\d{2}(?:\.\d+)?)>"#) else { return [] }
-
-        let offset = firstCapture(#"(?i)\[offset:([+-]?\d+)\]"#, in: raw).flatMap(Double.init).map { $0 / 1000 } ?? 0
-        var timed: [LyricLine] = []
-
-        for row in raw.components(separatedBy: .newlines) {
-            let fullRange = NSRange(row.startIndex..., in: row)
-            let matches = lineStamp.matches(in: row, range: fullRange)
-            guard !matches.isEmpty else { continue }
-
-            let body = lineStamp.stringByReplacingMatches(in: row, range: fullRange, withTemplate: "")
-            let words = parseEnhancedWords(in: body, regex: wordStamp, offset: offset)
-            let cleanText: String
-            if !words.isEmpty {
-                cleanText = words.map(\.text).joined().trimmingCharacters(in: .whitespaces)
-            } else {
-                cleanText = wordStamp.stringByReplacingMatches(
-                    in: body,
-                    range: NSRange(body.startIndex..., in: body),
-                    withTemplate: ""
-                ).trimmingCharacters(in: .whitespaces)
+    @inline(__always)
+    private static func parseClockUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int) -> Double? {
+        var i = start
+        var acc = 0.0
+        var parts = 0
+        while i < end {
+            var whole = 0
+            var digits = 0
+            while i < end && buf[i] >= 48 && buf[i] <= 57 {
+                whole = whole &* 10 &+ Int(buf[i] &- 48)
+                digits &+= 1
+                i &+= 1
             }
-            guard !cleanText.isEmpty else { continue }
-
-            for match in matches {
-                guard let stampRange = Range(match.range(at: 1), in: row),
-                      let rawTime = clock(String(row[stampRange])) else { continue }
-                let start = max(0, rawTime - offset)
-                // Only attach word timings when there is a single line timestamp (otherwise repeated
-                // chorus lines share the same text with different offsets).
-                let lineWords = matches.count == 1 ? words : []
-                timed.append(LyricLine(time: start, end: lineWords.last?.end, text: cleanText, words: lineWords))
+            guard digits > 0 else { return nil }
+            if parts == 0 && digits > 3 { return nil }
+            if parts > 0 && digits != 2 { return nil }
+            var val = Double(whole)
+            if i < end && buf[i] == 46 {
+                i &+= 1
+                var frac = 0.0
+                var div = 0.1
+                var fDigits = 0
+                while i < end && buf[i] >= 48 && buf[i] <= 57 {
+                    frac += Double(buf[i] &- 48) * div
+                    div *= 0.1
+                    fDigits &+= 1
+                    i &+= 1
+                }
+                guard fDigits > 0 else { return nil }
+                val += frac
+            }
+            acc = acc * 60.0 + val
+            parts &+= 1
+            if i < end {
+                guard buf[i] == 58 else { return nil }
+                i &+= 1
             }
         }
-
-        return timed.sorted { ($0.time ?? 0) < ($1.time ?? 0) }
+        return (2...3).contains(parts) ? acc : nil
     }
 
-    private static func parseEnhancedWords(in body: String, regex: NSRegularExpression, offset: Double) -> [LyricWord] {
-        let nsRange = NSRange(body.startIndex..., in: body)
-        let matches = regex.matches(in: body, range: nsRange)
-        guard !matches.isEmpty else { return [] }
+    static func parseLRC(_ raw: String) -> [LyricLine] {
+        var copy = raw
+        return copy.withUTF8 { buf -> [LyricLine] in
+            let n = buf.count
+            guard n > 0, let base = buf.baseAddress else { return [] }
 
-        var rawWords: [(start: Double, text: String)] = []
-        for (index, match) in matches.enumerated() {
-            guard let timeRange = Range(match.range(at: 1), in: body),
-                  let tagRange = Range(match.range, in: body),
-                  let rawTime = clock(String(body[timeRange])) else { continue }
-            let textStart = tagRange.upperBound
-            let textEnd = (index + 1 < matches.count)
-                ? (Range(matches[index + 1].range, in: body)?.lowerBound ?? body.endIndex)
-                : body.endIndex
-            let segment = String(body[textStart..<textEnd])
-            if !segment.isEmpty {
-                rawWords.append((max(0, rawTime - offset), segment))
+            // Fast zero-regex scan for [offset:±N] anywhere in the input.
+            var offset = 0.0
+            var scan = 0
+            while scan &+ 9 < n {
+                if buf[scan] == 91,
+                   (buf[scan &+ 1] | 32) == 111, (buf[scan &+ 2] | 32) == 102,
+                   (buf[scan &+ 3] | 32) == 102, (buf[scan &+ 4] | 32) == 115,
+                   (buf[scan &+ 5] | 32) == 101, (buf[scan &+ 6] | 32) == 116,
+                   buf[scan &+ 7] == 58 {
+                    var k = scan &+ 8
+                    var sign = 1.0
+                    if k < n && buf[k] == 45 { sign = -1.0; k &+= 1 }
+                    else if k < n && buf[k] == 43 { k &+= 1 }
+                    var val = 0, digits = 0
+                    while k < n && buf[k] >= 48 && buf[k] <= 57 {
+                        val = val &* 10 &+ Int(buf[k] &- 48)
+                        digits &+= 1
+                        k &+= 1
+                    }
+                    if digits > 0 && k < n && buf[k] == 93 {
+                        offset = sign * Double(val) / 1000.0
+                        break
+                    }
+                }
+                scan &+= 1
             }
-        }
-        guard !rawWords.isEmpty else { return [] }
 
-        var result: [LyricWord] = []
-        for index in rawWords.indices {
-            let nextStart = index + 1 < rawWords.count ? rawWords[index + 1].start : nil
-            let end = nextStart.map { max(rawWords[index].start + 0.08, $0) }
-            result.append(LyricWord(start: rawWords[index].start, end: end, text: rawWords[index].text))
+            var timed: [LyricLine] = []
+            timed.reserveCapacity(96)
+            var stamps: [Double] = []
+            stamps.reserveCapacity(4)
+            var bodyBytes: ContiguousArray<UInt8> = []
+            bodyBytes.reserveCapacity(128)
+            var textBytes: ContiguousArray<UInt8> = []
+            textBytes.reserveCapacity(128)
+
+            var lineStart = 0
+            while lineStart < n {
+                var lineEnd = lineStart
+                while lineEnd < n && buf[lineEnd] != 10 && buf[lineEnd] != 13 { lineEnd &+= 1 }
+
+                stamps.removeAll(keepingCapacity: true)
+                bodyBytes.removeAll(keepingCapacity: true)
+
+                // Extract all [mm:ss.xx] stamps on this line (supports leading and inline stamps).
+                var p = lineStart
+                var hasLT = false
+                while p < lineEnd {
+                    if buf[p] == 91 {
+                        var close = p &+ 1
+                        while close < lineEnd && buf[close] != 93 && buf[close] != 91 { close &+= 1 }
+                        if close < lineEnd && buf[close] == 93, let t = parseClockUTF8(buf, p &+ 1, close) {
+                            stamps.append(t)
+                            p = close &+ 1
+                            continue
+                        }
+                    }
+                    if buf[p] == 60 { hasLT = true }
+                    bodyBytes.append(buf[p])
+                    p &+= 1
+                }
+
+                if !stamps.isEmpty && !bodyBytes.isEmpty {
+                    var words: [LyricWord] = []
+                    let cleanText: String
+                    if hasLT {
+                        let bn = bodyBytes.count
+                        var rawWords: [(Double, Int, Int)] = []
+                        textBytes.removeAll(keepingCapacity: true)
+                        bodyBytes.withUnsafeBufferPointer { bBuf in
+                            var pos = 0
+                            while pos < bn {
+                                if bBuf[pos] == 60 {
+                                    var gt = pos &+ 1
+                                    while gt < bn && bBuf[gt] != 62 && bBuf[gt] != 60 { gt &+= 1 }
+                                    if gt < bn && bBuf[gt] == 62, let wt = parseClockUTF8(bBuf, pos &+ 1, gt) {
+                                        let segStart = gt &+ 1
+                                        var segEnd = segStart
+                                        while segEnd < bn {
+                                            if bBuf[segEnd] == 60 {
+                                                var ngt = segEnd &+ 1
+                                                while ngt < bn && bBuf[ngt] != 62 && bBuf[ngt] != 60 { ngt &+= 1 }
+                                                if ngt < bn && bBuf[ngt] == 62, parseClockUTF8(bBuf, segEnd &+ 1, ngt) != nil {
+                                                    break
+                                                }
+                                            }
+                                            segEnd &+= 1
+                                        }
+                                        if segEnd > segStart {
+                                            rawWords.append((max(0, wt - offset), segStart, segEnd))
+                                            for k in segStart..<segEnd { textBytes.append(bBuf[k]) }
+                                        }
+                                        pos = segEnd
+                                        continue
+                                    }
+                                }
+                                if rawWords.isEmpty { textBytes.append(bBuf[pos]) }
+                                pos &+= 1
+                            }
+                            if !rawWords.isEmpty, let bBase = bBuf.baseAddress {
+                                words.reserveCapacity(rawWords.count)
+                                for i in 0..<rawWords.count {
+                                    let (st, s0, s1) = rawWords[i]
+                                    let end = i + 1 < rawWords.count ? max(st + 0.08, rawWords[i + 1].0) : nil
+                                    let seg = String(decoding: UnsafeBufferPointer(start: bBase.advanced(by: s0), count: s1 - s0), as: UTF8.self)
+                                    words.append(LyricWord(start: st, end: end, text: seg))
+                                }
+                            }
+                        }
+                        var ts = 0, te = textBytes.count
+                        while ts < te && (textBytes[ts] == 32 || textBytes[ts] == 9) { ts &+= 1 }
+                        while te > ts && (textBytes[te &- 1] == 32 || textBytes[te &- 1] == 9) { te &-= 1 }
+                        cleanText = ts < te ? String(decoding: textBytes[ts..<te], as: UTF8.self) : ""
+                    } else {
+                        var ts = 0, te = bodyBytes.count
+                        while ts < te && (bodyBytes[ts] == 32 || bodyBytes[ts] == 9) { ts &+= 1 }
+                        while te > ts && (bodyBytes[te &- 1] == 32 || bodyBytes[te &- 1] == 9) { te &-= 1 }
+                        cleanText = ts < te ? String(decoding: bodyBytes[ts..<te], as: UTF8.self) : ""
+                    }
+
+                    if !cleanText.isEmpty {
+                        for st in stamps {
+                            let start = max(0, st - offset)
+                            let lineWords = stamps.count == 1 ? words : []
+                            timed.append(LyricLine(time: start, end: lineWords.last?.end, text: cleanText, words: lineWords))
+                        }
+                    }
+                }
+
+                lineStart = lineEnd &+ 1
+                if lineStart < n && buf[lineEnd] == 13 && buf[lineStart] == 10 { lineStart &+= 1 }
+            }
+            _ = base
+            return timed.sorted { ($0.time ?? 0) < ($1.time ?? 0) }
         }
-        return result
     }
 
     static func parsePlain(_ raw: String) -> [LyricLine] {

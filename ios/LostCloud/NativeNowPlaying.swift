@@ -5,7 +5,7 @@ private let nowPlayingAccent = Color(red: 0.92, green: 0.35, blue: 0.21)
 
 // A single set of artwork, labels and play control is laid out between the two states.
 struct PlayerTransition: View {
-    @ObservedObject var library: LibraryStore
+    let library: LibraryStore
     @ObservedObject var player: PlayerStore
     let miniFrame: CGRect
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -105,20 +105,22 @@ struct PlayerTransition: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    // Keep constant cornerRadius on CABackdropLayer (.regularMaterial) so GPU never rebuilds blur masks mid-spring.
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(.regularMaterial)
-                        .frame(width: miniWidth, height: miniHeight)
-                        .scaleEffect(1 + 0.03 * p)
-                        .opacity(max(0, 1 - p * 2.2))
-                        .contentShape(Rectangle())
-                        .gesture(dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) })
-                        .accessibilityAction { setExpanded(true, tapped: true) }
-                        .accessibilityLabel("Открыть плеер")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHidden(p > 0.5)
-                        .allowsHitTesting(p < 0.5)
-                        .position(x: miniCenterX + miniOffset * (1 - p), y: miniCenterY)
+                    // Unmount CABackdropLayer (.regularMaterial) once expanded so GPU stops live backdrop blur sampling.
+                    if p < 0.99 {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(.regularMaterial)
+                            .frame(width: miniWidth, height: miniHeight)
+                            .scaleEffect(1 + 0.03 * p)
+                            .opacity(max(0, 1 - p * 2.2))
+                            .contentShape(Rectangle())
+                            .gesture(dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) })
+                            .accessibilityAction { setExpanded(true, tapped: true) }
+                            .accessibilityLabel("Открыть плеер")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHidden(p > 0.5)
+                            .allowsHitTesting(p < 0.5)
+                            .position(x: miniCenterX + miniOffset * (1 - p), y: miniCenterY)
+                    }
 
                     ZStack {
                         if showCurtainMask {
@@ -210,6 +212,7 @@ struct PlayerTransition: View {
                         .accessibilityHidden(p >= 0.1)
                         .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
 
+                    if p > 0.01 {
                     Group {
                         NowPlayingProgress(player: player, isActive: p > 0.98 && !dragTouchActive).id(track.id)
                             .frame(width: detailWidth).position(x: detailX, y: progressY)
@@ -276,6 +279,7 @@ struct PlayerTransition: View {
                     .opacity(max(0, (p - 0.65) / 0.35))
                     .allowsHitTesting(p > 0.95)
                     .accessibilityHidden(p < 0.95)
+                    }
                 }
                 .frame(width: size.width, height: size.height)
                 .fullScreenCover(item: $lyricsPresentation) { presentation in
@@ -313,10 +317,13 @@ struct PlayerTransition: View {
     }
 
     private func cover(_ track: Track, size: CGFloat, progress: CGFloat) -> some View {
-        // Scaled down to 44 pt, corner 62 pt renders as ~8 pt; at full size it settles at 22 pt.
-        let corner = mix(min(64, size * 8 / 44), 22, progress)
+        // Constant 22 pt corner radius + Equatable DirectTrackArtwork eliminates per-frame clip-mask
+        // re-rasterization and ArtworkLoader URL rebuilding during 120 Hz open/close springs.
+        let corner: CGFloat = 22
         let pausedOverlay = player.isPlaying ? 0 : max(0, (progress - 0.65) / 0.35)
-        return TrackArtwork(track: track, library: library, player: player, size: size, corner: corner, preferredPixels: 1024)
+        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+        return DirectTrackArtwork(trackID: track.id, local: urls.local, remote: urls.remote, size: size, corner: corner, preferredPixels: 1024)
+            .equatable()
             .overlay {
                 ZStack {
                     RoundedRectangle(cornerRadius: corner, style: .continuous).fill(.black.opacity(0.52))
@@ -538,19 +545,19 @@ private struct MiniNeighborCard: View {
 
 private struct NowPlayingProgress: View {
     @ObservedObject var player: PlayerStore
-    @ObservedObject private var clock: PlaybackClock
     let isActive: Bool
     @State private var editing = false
     @State private var sliderValue: Double = 0
+    @State private var pausedClockTick: Double = 0
 
     init(player: PlayerStore, isActive: Bool) {
         self.player = player
-        self.clock = player.clock
         self.isActive = isActive
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.125, paused: !isActive || !player.isPlaying || editing)) { _ in
+        TimelineView(.animation(minimumInterval: 0.20, paused: !isActive || !player.isPlaying || editing)) { _ in
+            let _ = pausedClockTick
             let duration = player.duration.isFinite ? max(0, player.duration) : 0
             let position = min(duration, max(0, editing ? sliderValue : player.displayPosition))
             VStack(spacing: 3) {
@@ -571,6 +578,9 @@ private struct NowPlayingProgress: View {
                     Text("−" + timeString(max(0, duration - position)))
                 }.font(.caption.monospacedDigit()).foregroundColor(.secondary).accessibilityHidden(true)
             }
+        }
+        .onReceive(player.clock.$elapsed) { value in
+            if !player.isPlaying && !editing { pausedClockTick = value }
         }
     }
 }

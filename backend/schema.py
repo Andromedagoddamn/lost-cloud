@@ -22,6 +22,8 @@ def initialize_schema(con):
     );
     CREATE INDEX IF NOT EXISTS run_tracks_downloaded ON run_tracks(run_id)
       WHERE status='downloaded';
+    CREATE INDEX IF NOT EXISTS run_tracks_status_track ON run_tracks(status, track_id);
+    CREATE INDEX IF NOT EXISTS run_tracks_run_status ON run_tracks(run_id, status);
     CREATE TABLE IF NOT EXISTS artist_tracks (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL,
       duration REAL, artwork_url TEXT, permalink_url TEXT NOT NULL, released_at INTEGER, audio_file TEXT

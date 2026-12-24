@@ -46,10 +46,28 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
 private let accent = Color(red: 0.92, green: 0.35, blue: 0.21)
 
+/// Non-publishing root service container so NativeRootView NEVER invalidates all
+/// four tabs on play/pause/skip/auto-cache/sync updates.
+@MainActor
+private final class AppServices: ObservableObject {
+    let library: LibraryStore
+    let player: PlayerStore
+    let listening: ListeningTracker
+
+    init() {
+        let library = LibraryStore()
+        let player = PlayerStore(server: library.serverURL)
+        player.bindLibrary(library)
+        self.library = library
+        self.player = player
+        self.listening = ListeningTracker(player: player, library: library)
+        player.restore(using: library)
+    }
+}
+
 struct NativeRootView: View {
-    @StateObject private var library: LibraryStore
-    @StateObject private var player: PlayerStore
-    @StateObject private var listening: ListeningTracker
+    @StateObject private var services: AppServices
+    @ObservedObject private var presence: PlaybackPresence
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
     @State private var miniFrame: CGRect = .zero
     @State private var selectedTab = 0
@@ -59,52 +77,50 @@ struct NativeRootView: View {
     }
 
     init() {
-        let library = LibraryStore()
-        let player = PlayerStore(server: library.serverURL)
-        player.bindLibrary(library)
-        _library = StateObject(wrappedValue: library)
-        _player = StateObject(wrappedValue: player)
-        _listening = StateObject(wrappedValue: ListeningTracker(player: player, library: library))
-        player.restore(using: library)
+        let services = AppServices()
+        _services = StateObject(wrappedValue: services)
+        _presence = ObservedObject(wrappedValue: services.player.presence)
     }
 
     var body: some View {
+        let library = services.library
+        let player = services.player
         ZStack {
-        TabView(selection: $selectedTab) {
-            NativeNavigation(player: player, isActive: selectedTab == 0) {
-                LibraryScreen(library: library, player: player)
-            }
-            .tabItem { Label("Медиатека", systemImage: "square.stack.3d.up.fill") }.tag(0)
+            TabView(selection: $selectedTab) {
+                NativeNavigation(presence: presence, isActive: selectedTab == 0) {
+                    LibraryScreen(library: library, player: player)
+                }
+                .tabItem { Label("Медиатека", systemImage: "square.stack.3d.up.fill") }.tag(0)
 
-            NativeNavigation(player: player, isActive: selectedTab == 1) {
-                DiscoveryScreen(library: library, player: player)
-            }
-            .tabItem { Label("Поиск", systemImage: "magnifyingglass") }.tag(1)
+                NativeNavigation(presence: presence, isActive: selectedTab == 1) {
+                    DiscoveryScreen(library: library, player: player)
+                }
+                .tabItem { Label("Поиск", systemImage: "magnifyingglass") }.tag(1)
 
-            NativeNavigation(player: player, isActive: selectedTab == 2) {
-                StatisticsScreen(store: library)
-            }
-            .tabItem { Label("Статистика", systemImage: "chart.bar.xaxis") }.tag(2)
+                NativeNavigation(presence: presence, isActive: selectedTab == 2) {
+                    StatisticsScreen(store: library)
+                }
+                .tabItem { Label("Статистика", systemImage: "chart.bar.xaxis") }.tag(2)
 
-            NativeNavigation(player: player, isActive: selectedTab == 3) {
-                SettingsScreen(player: player, store: library)
+                NativeNavigation(presence: presence, isActive: selectedTab == 3) {
+                    SettingsScreen(player: player, store: library)
+                }
+                .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }.tag(3)
             }
-            .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }.tag(3)
-        }
-        .accentColor(accent)
-        .environmentObject(listening)
-        .onPreferenceChange(MiniPlayerFrameKey.self) { frame in
-            if frame != .zero { miniFrame = frame }
-        }
-        if player.current != nil && miniFrame != .zero {
-            PlayerTransition(library: library, player: player, miniFrame: miniFrame)
-        }
+            .accentColor(accent)
+            .environmentObject(services.listening)
+            .onPreferenceChange(MiniPlayerFrameKey.self) { frame in
+                if frame != .zero { miniFrame = frame }
+            }
+            if presence.hasCurrent && miniFrame != .zero {
+                PlayerTransition(library: library, player: player, miniFrame: miniFrame)
+            }
         }
         .coordinateSpace(name: "playerRoot")
         .preferredColorScheme(appearance.colorScheme)
         .onAppear { AppAppearance.applyToWindows(appearance) }
         .onChange(of: appearanceRaw) { _ in AppAppearance.applyToWindows(appearance) }
-        .onChange(of: library.serverURL) { player.switchServer(to: $0) }
+        .onReceive(library.$serverURL) { player.switchServer(to: $0) }
         .task {
             await library.refresh()
             while !Task.isCancelled {
@@ -117,7 +133,7 @@ struct NativeRootView: View {
 }
 
 private struct NativeNavigation<Content: View>: View {
-    @ObservedObject var player: PlayerStore
+    @ObservedObject var presence: PlaybackPresence
     let isActive: Bool
     @ViewBuilder var content: () -> Content
 
@@ -125,7 +141,7 @@ private struct NativeNavigation<Content: View>: View {
         NavigationView {
             content()
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if player.current != nil {
+                    if presence.hasCurrent {
                         Color.clear.frame(height: 76)
                             .background(GeometryReader { proxy in
                                 Color.clear.preference(key: MiniPlayerFrameKey.self, value: isActive ? proxy.frame(in: .global) : .zero)
@@ -137,7 +153,7 @@ private struct NativeNavigation<Content: View>: View {
     }
 }
 
-private enum TrackSort: String, CaseIterable, Identifiable, Sendable {
+enum TrackSort: String, CaseIterable, Identifiable, Sendable {
     case likes = "Недавно в Likes", downloaded = "Недавно скачанные", released = "По дате выхода", recent = "Недавно добавленные", oldest = "Сначала старые", title = "Название", artist = "Исполнитель", short = "Короче", long = "Длиннее"
     var id: String { rawValue }
     var icon: String {
@@ -151,14 +167,23 @@ private enum TrackSort: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+private struct LibraryRowItem: Identifiable, Sendable {
+    let track: Track
+    let remoteArtwork: URL?
+    var id: String { track.id }
+}
+
 private struct LibraryScreen: View {
     @ObservedObject var library: LibraryStore
-    @ObservedObject var player: PlayerStore
+    /// Non-observed reference: prevents 1,500-row ForEach storms on play/pause/auto-cache/download.
+    let player: PlayerStore
     @AppStorage("lostcloud.native.query") private var query = ""
     @State private var offlineOnly = false
     @AppStorage("lostcloud.native.sort") private var sort: TrackSort = .downloaded
     @State private var displayed: [Track]
+    @State private var displayedItems: [LibraryRowItem]
     @State private var displayedIndex: [String: Int]
+    @State private var playerError: String?
     @State private var isFiltering = false
     @State private var lastPrefetchIndex = -100
     @State private var artworkPrefetchTask: Task<Void, Never>?
@@ -175,12 +200,26 @@ private struct LibraryScreen: View {
 
     init(library: LibraryStore, player: PlayerStore) {
         _library = ObservedObject(wrappedValue: library)
-        _player = ObservedObject(wrappedValue: player)
+        self.player = player
         let savedQuery = UserDefaults.standard.string(forKey: "lostcloud.native.query") ?? ""
         let savedSort = TrackSort(rawValue: UserDefaults.standard.string(forKey: "lostcloud.native.sort") ?? "") ?? .downloaded
         let initial = Self.filteredTracks(library.tracks, query: savedQuery, sort: savedSort)
+        let server = library.serverURL
         _displayed = State(initialValue: initial)
+        _displayedItems = State(initialValue: Self.buildRowItems(initial, server: server))
         _displayedIndex = State(initialValue: Dictionary(initial.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }))
+        _playerError = State(initialValue: player.errorMessage)
+    }
+
+    nonisolated private static func buildRowItems(_ tracks: [Track], server: URL) -> [LibraryRowItem] {
+        tracks.map { track in
+            let remote: URL? = track.artworkURL.flatMap { value in
+                guard !value.isEmpty else { return nil }
+                if value.hasPrefix("https://") || value.hasPrefix("http://") { return URL(string: value) }
+                return URL(string: value, relativeTo: server)?.absoluteURL
+            }
+            return LibraryRowItem(track: track, remoteArtwork: remote)
+        }
     }
 
     private func startStation(_ track: Track) {
@@ -219,24 +258,30 @@ private struct LibraryScreen: View {
         filteringTask?.cancel()
         if source.isEmpty {
             displayed = []
+            displayedItems = []
             displayedIndex = [:]
             isFiltering = false
             return
         }
+        let server = library.serverURL
         isFiltering = true
         filteringTask = Task {
-            if !query.isEmpty { try? await Task.sleep(nanoseconds: 150_000_000) }
+            // Native bit-parallel search runs in <0.5 ms; only coalesce rapid keystrokes by 1 frame (16 ms).
+            if !query.isEmpty { try? await Task.sleep(nanoseconds: 16_000_000) }
             guard !Task.isCancelled else { return }
-            let work = Task.detached(priority: .userInitiated) {
-                Self.filteredTracks(source, query: query, sort: sort)
+            let work = Task.detached(priority: .userInitiated) { () -> ([Track], [LibraryRowItem]) in
+                let result = Self.filteredTracks(source, query: query, sort: sort)
+                let items = Self.buildRowItems(result, server: server)
+                return (result, items)
             }
-            let result = await withTaskCancellationHandler(operation: {
+            let (result, items) = await withTaskCancellationHandler(operation: {
                 await work.value
             }, onCancel: {
                 work.cancel()
             })
             guard !Task.isCancelled else { return }
             displayed = result
+            displayedItems = items
             displayedIndex = Dictionary(result.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
             isFiltering = false
             prefetchArtwork(around: 0, force: true)
@@ -260,26 +305,10 @@ private struct LibraryScreen: View {
 
     nonisolated private static func filteredTracks(_ source: [Track], query: String, sort: TrackSort) -> [Track] {
         guard !Task.isCancelled else { return [] }
-        var result = NativeSearch.filter(source, query: query)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = trimmed.isEmpty ? source : NativeSearch.filter(source, query: trimmed)
         guard !Task.isCancelled else { return [] }
-        switch sort {
-        case .likes:
-            result.sort { a, b in
-                if (a.localOnly ?? false) != (b.localOnly ?? false) { return a.localOnly ?? false }
-                if (a.localOnly ?? false) { return (a.addedAt ?? "") > (b.addedAt ?? "") }
-                let ap = a.likesPosition ?? Int.max, bp = b.likesPosition ?? Int.max
-                return ap == bp ? (a.likedAt ?? a.addedAt ?? "") > (b.likedAt ?? b.addedAt ?? "") : ap < bp
-            }
-        case .downloaded: result.sort { ($0.downloadedAt ?? "") > ($1.downloadedAt ?? "") }
-        case .released: result.sort { ($0.releasedAt ?? Int.min) > ($1.releasedAt ?? Int.min) }
-        case .recent: break
-        case .oldest: result.reverse()
-        case .title: result.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .artist: result.sort { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
-        case .short: result.sort { ($0.duration ?? .greatestFiniteMagnitude) < ($1.duration ?? .greatestFiniteMagnitude) }
-        case .long: result.sort { ($0.duration ?? 0) > ($1.duration ?? 0) }
-        }
-        return result
+        return NativeSearch.sort(filtered, by: sort, isFullCatalog: trimmed.isEmpty)
     }
 
     var body: some View {
@@ -290,7 +319,7 @@ private struct LibraryScreen: View {
             if let error = library.errorMessage, !error.isEmpty {
                 Section { Label(error, systemImage: "wifi.exclamationmark").foregroundColor(.secondary).font(.footnote) }
             }
-            if let error = player.errorMessage, !error.isEmpty {
+            if let error = playerError, !error.isEmpty {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundColor(.secondary).font(.footnote) }
             }
             Section {
@@ -300,21 +329,10 @@ private struct LibraryScreen: View {
                     EmptyLibrary(offlineOnly: offlineOnly, searching: !query.isEmpty)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 } else {
-                    ForEach(displayed) { track in
-                        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+                    ForEach(displayedItems) { item in
+                        let track = item.track
                         Button { cancelStation(); player.play(track, within: displayed, using: library) } label: {
-                            TrackRowCell(
-                                trackID: track.id,
-                                title: track.title,
-                                artist: track.artist,
-                                duration: track.duration,
-                                isCurrent: player.current?.id == track.id,
-                                isPlaying: player.current?.id == track.id && player.isPlaying,
-                                isOffline: player.isOffline(track),
-                                isDownloading: player.downloadingIDs.contains(track.id),
-                                artworkLocal: urls.local,
-                                artworkRemote: urls.remote
-                            ).equatable()
+                            LibraryTrackRowHost(item: item, player: player, rowState: player.rowState)
                         }
                         .buttonStyle(.plain)
                         .onAppear {
@@ -353,8 +371,9 @@ private struct LibraryScreen: View {
         .onChange(of: sort) { _ in updateDisplayed() }
         .onChange(of: offlineOnly) { _ in updateDisplayed() }
         .onChange(of: library.tracks) { _ in updateDisplayed() }
-        .onChange(of: player.offlineTracks) { _ in if offlineOnly { updateDisplayed() } }
-        .onChange(of: player.current?.id) { _ in if stationLoading { cancelStation() } }
+        .onReceive(player.$offlineTracks) { _ in if offlineOnly { updateDisplayed() } }
+        .onReceive(player.$current) { _ in if stationLoading { cancelStation() } }
+        .onReceive(player.$errorMessage) { msg in if playerError != msg { playerError = msg } }
         .onChange(of: library.serverURL) { _ in if stationLoading { cancelStation() } }
         .refreshable { await library.refresh() }
         .toolbar {
@@ -407,6 +426,31 @@ private struct EmptyLibrary: View {
             Text(searching ? "Попробуйте другой запрос." : (offlineOnly ? "Сохраните трек на устройство через меню рядом с ним." : "Подключите профиль и запустите синхронизацию в настройках."))
                 .font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity).padding(.vertical, 38).padding(.horizontal, 28)
+    }
+}
+
+/// Mounted lazily ONLY for visible list rows so row-indicator changes update ~12
+/// cells on screen instead of re-evaluating 1,500 ForEach elements.
+private struct LibraryTrackRowHost: View {
+    let item: LibraryRowItem
+    let player: PlayerStore
+    @ObservedObject var rowState: PlaybackRowState
+
+    var body: some View {
+        let track = item.track
+        let isCurrent = rowState.currentID == track.id
+        TrackRowCell(
+            trackID: track.id,
+            title: track.title,
+            artist: track.artist,
+            duration: track.duration,
+            isCurrent: isCurrent,
+            isPlaying: isCurrent && rowState.isPlaying,
+            isOffline: rowState.offlineIDs.contains(track.id),
+            isDownloading: rowState.downloadingIDs.contains(track.id),
+            artworkLocal: player.offlineArtworkURL(for: track),
+            artworkRemote: item.remoteArtwork
+        ).equatable()
     }
 }
 
@@ -499,7 +543,9 @@ private struct MiniPlayerFrameKey: PreferenceKey {
 func timeString(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds > 0 else { return "0:00" }
     let n = Int(seconds)
-    return String(format: "%d:%02d", n / 60, n % 60)
+    let m = n / 60
+    let s = n % 60
+    return s < 10 ? "\(m):0\(s)" : "\(m):\(s)"
 }
 
 private struct SearchResults: Decodable { let items: [Track]; let nextOffset: Int?; enum CodingKeys: String, CodingKey { case items; case nextOffset = "next_offset" } }

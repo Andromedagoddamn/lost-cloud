@@ -53,12 +53,27 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount count,
     if ((flags | *outFlags) & kMTAudioProcessingTapFlag_StartOfStream)
         memset(f->delay, 0, sizeof(f->delay));
     LCConfigure(f, atomic_load(&preset));
+    if (LCIsBypassed(f)) return;
     unsigned channels = 0;
     for (unsigned b = 0; b < buffers->mNumberBuffers; ++b) {
         AudioBuffer buf = buffers->mBuffers[b];
         channels += buf.mNumberChannels;
         if (!buf.mData || channels > LCChannels ||
             buf.mDataByteSize < *written * buf.mNumberChannels * s->bytes) return;
+    }
+    // Fast SIMD paths for standard stereo float32 (planar or interleaved)
+    if (s->bytes == 4 && channels == 2) {
+        if (buffers->mNumberBuffers == 2 &&
+            buffers->mBuffers[0].mNumberChannels == 1 &&
+            buffers->mBuffers[1].mNumberChannels == 1) {
+            LCProcessStereoPlanarFloat(f, (float *)buffers->mBuffers[0].mData,
+                                       (float *)buffers->mBuffers[1].mData, (size_t)*written);
+            return;
+        }
+        if (buffers->mNumberBuffers == 1 && buffers->mBuffers[0].mNumberChannels == 2) {
+            LCProcessStereoInterleavedFloat(f, (float *)buffers->mBuffers[0].mData, (size_t)*written);
+            return;
+        }
     }
     for (CMItemCount i = 0; i < *written; ++i) {
         LCStep(f);

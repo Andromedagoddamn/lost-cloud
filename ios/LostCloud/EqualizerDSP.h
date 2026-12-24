@@ -3,18 +3,38 @@
 #include <stdint.h>
 #include <string.h>
 
-// Five peaking filters. Each channel owns its delay line, all share the
-// coefficients. Changes ramp for 20 ms, including when bypassing the EQ.
+// Five peaking filters. Each channel owns its Transposed Direct Form II state,
+// all share the coefficients. Changes ramp for 20 ms, including when bypassing.
+// Steady-state flat EQ bypasses sample processing in O(1); active steady-state
+// skips unity bands and vectorizes stereo channels with 2-wide double SIMD.
 enum { LCBands = 5, LCChannels = 8 };
 typedef struct { double b0, b1, b2, a1, a2; } LCCoefficients;
-typedef struct { double x1, x2, y1, y2; } LCDelay;
+typedef struct { double s1, s2; } LCDelay;
+typedef double lc_v2d __attribute__((vector_size(16)));
+
 typedef struct {
     LCCoefficients current[LCBands], target[LCBands];
     LCDelay delay[LCChannels][LCBands];
+    LCCoefficients active[LCBands];
+    int activeIdx[LCBands];
+    int activeCount;
     double rate, level, targetLevel;
     uint32_t setting;
     int ramp;
 } LCFilter;
+
+static inline void LCRefreshActive(LCFilter *f) {
+    int n = 0;
+    for (int i = 0; i < LCBands; i++) {
+        LCCoefficients c = f->current[i];
+        if (c.b0 != 1.0 || c.b1 != 0.0 || c.b2 != 0.0 || c.a1 != 0.0 || c.a2 != 0.0) {
+            f->active[n] = c;
+            f->activeIdx[n] = i;
+            n++;
+        }
+    }
+    f->activeCount = n;
+}
 
 static inline void LCConfigure(LCFilter *f, uint32_t setting) {
     if (setting == f->setting) return;
@@ -36,6 +56,7 @@ static inline void LCConfigure(LCFilter *f, uint32_t setting) {
         memcpy(f->current, f->target, sizeof(f->current));
         f->level = f->targetLevel;
         f->ramp = 0;
+        LCRefreshActive(f);
     } else {
         f->ramp = (int)(0.020 * f->rate);
     }
@@ -54,17 +75,137 @@ static inline void LCStep(LCFilter *f) {
         c->a1 += (t.a1-c->a1)*k;
         c->a2 += (t.a2-c->a2)*k;
     }
+    if (f->ramp == 0) {
+        memcpy(f->current, f->target, sizeof(f->current));
+        f->level = f->targetLevel;
+        LCRefreshActive(f);
+    }
 }
 
 static inline float LCSample(LCFilter *f, unsigned channel, float sample) {
-    double x = sample;
-    for (int i = 0; i < LCBands; i++) {
-        LCDelay *s = &f->delay[channel][i];
-        LCCoefficients c = f->current[i];
-        double y = c.b0*x + c.b1*s->x1 + c.b2*s->x2 - c.a1*s->y1 - c.a2*s->y2;
-        s->x2 = s->x1; s->x1 = x;
-        s->y2 = s->y1; s->y1 = fabs(y) < 1e-28 ? 0 : y;
-        x = y;
+    if (f->ramp == 0 && f->activeCount == 0 && f->level == 1.0) {
+        return sample;
     }
-    return (float)fmax(-1, fmin(1, x*f->level));
+    double x = sample;
+    if (f->ramp == 0) {
+        const int n = f->activeCount;
+        for (int k = 0; k < n; k++) {
+            int bi = f->activeIdx[k];
+            LCDelay *s = &f->delay[channel][bi];
+            LCCoefficients c = f->active[k];
+            double y = c.b0 * x + s->s1;
+            double ns1 = c.b1 * x - c.a1 * y + s->s2;
+            double ns2 = c.b2 * x - c.a2 * y;
+            s->s1 = fabs(ns1) < 1e-28 ? 0.0 : ns1;
+            s->s2 = fabs(ns2) < 1e-28 ? 0.0 : ns2;
+            x = y;
+        }
+    } else {
+        for (int i = 0; i < LCBands; i++) {
+            LCDelay *s = &f->delay[channel][i];
+            LCCoefficients c = f->current[i];
+            double y = c.b0 * x + s->s1;
+            double ns1 = c.b1 * x - c.a1 * y + s->s2;
+            double ns2 = c.b2 * x - c.a2 * y;
+            s->s1 = fabs(ns1) < 1e-28 ? 0.0 : ns1;
+            s->s2 = fabs(ns2) < 1e-28 ? 0.0 : ns2;
+            x = y;
+        }
+    }
+    double out = x * f->level;
+    return (float)(out > 1.0 ? 1.0 : (out < -1.0 ? -1.0 : out));
+}
+
+static inline int LCIsBypassed(const LCFilter *f) {
+    return f->ramp == 0 && f->activeCount == 0 && f->level == 1.0;
+}
+
+// Steady-state 2-wide SIMD stereo processor (interleaved float32).
+static inline void LCProcessStereoInterleavedFloat(LCFilter *f, float *buf, size_t frames) {
+    if (LCIsBypassed(f) || frames == 0) return;
+    size_t i = 0;
+    while (i < frames && f->ramp > 0) {
+        LCStep(f);
+        buf[2*i]   = LCSample(f, 0, buf[2*i]);
+        buf[2*i+1] = LCSample(f, 1, buf[2*i+1]);
+        i++;
+    }
+    if (i >= frames || LCIsBypassed(f)) return;
+    const int n = f->activeCount;
+    lc_v2d s1[LCBands], s2[LCBands];
+    double b0[LCBands], b1[LCBands], b2[LCBands], a1[LCBands], a2[LCBands];
+    for (int k = 0; k < n; k++) {
+        int bi = f->activeIdx[k];
+        s1[k] = (lc_v2d){f->delay[0][bi].s1, f->delay[1][bi].s1};
+        s2[k] = (lc_v2d){f->delay[0][bi].s2, f->delay[1][bi].s2};
+        b0[k] = f->active[k].b0; b1[k] = f->active[k].b1; b2[k] = f->active[k].b2;
+        a1[k] = f->active[k].a1; a2[k] = f->active[k].a2;
+    }
+    const lc_v2d lvl = {f->level, f->level};
+    for (; i < frames; i++) {
+        lc_v2d x = {(double)buf[2*i], (double)buf[2*i+1]};
+        for (int k = 0; k < n; k++) {
+            lc_v2d y = b0[k] * x + s1[k];
+            s1[k] = b1[k] * x - a1[k] * y + s2[k];
+            s2[k] = b2[k] * x - a2[k] * y;
+            x = y;
+        }
+        x = x * lvl;
+        double l = x[0], r = x[1];
+        buf[2*i]   = (float)(l > 1.0 ? 1.0 : (l < -1.0 ? -1.0 : l));
+        buf[2*i+1] = (float)(r > 1.0 ? 1.0 : (r < -1.0 ? -1.0 : r));
+    }
+    for (int k = 0; k < n; k++) {
+        int bi = f->activeIdx[k];
+        double l1 = s1[k][0], r1 = s1[k][1], l2 = s2[k][0], r2 = s2[k][1];
+        f->delay[0][bi].s1 = fabs(l1) < 1e-28 ? 0.0 : l1;
+        f->delay[1][bi].s1 = fabs(r1) < 1e-28 ? 0.0 : r1;
+        f->delay[0][bi].s2 = fabs(l2) < 1e-28 ? 0.0 : l2;
+        f->delay[1][bi].s2 = fabs(r2) < 1e-28 ? 0.0 : r2;
+    }
+}
+
+// Steady-state 2-wide SIMD stereo processor (non-interleaved / planar float32 — default on iOS AVFoundation!).
+static inline void LCProcessStereoPlanarFloat(LCFilter *f, float *left, float *right, size_t frames) {
+    if (LCIsBypassed(f) || frames == 0) return;
+    size_t i = 0;
+    while (i < frames && f->ramp > 0) {
+        LCStep(f);
+        left[i]  = LCSample(f, 0, left[i]);
+        right[i] = LCSample(f, 1, right[i]);
+        i++;
+    }
+    if (i >= frames || LCIsBypassed(f)) return;
+    const int n = f->activeCount;
+    lc_v2d s1[LCBands], s2[LCBands];
+    double b0[LCBands], b1[LCBands], b2[LCBands], a1[LCBands], a2[LCBands];
+    for (int k = 0; k < n; k++) {
+        int bi = f->activeIdx[k];
+        s1[k] = (lc_v2d){f->delay[0][bi].s1, f->delay[1][bi].s1};
+        s2[k] = (lc_v2d){f->delay[0][bi].s2, f->delay[1][bi].s2};
+        b0[k] = f->active[k].b0; b1[k] = f->active[k].b1; b2[k] = f->active[k].b2;
+        a1[k] = f->active[k].a1; a2[k] = f->active[k].a2;
+    }
+    const lc_v2d lvl = {f->level, f->level};
+    for (; i < frames; i++) {
+        lc_v2d x = {(double)left[i], (double)right[i]};
+        for (int k = 0; k < n; k++) {
+            lc_v2d y = b0[k] * x + s1[k];
+            s1[k] = b1[k] * x - a1[k] * y + s2[k];
+            s2[k] = b2[k] * x - a2[k] * y;
+            x = y;
+        }
+        x = x * lvl;
+        double l = x[0], r = x[1];
+        left[i]  = (float)(l > 1.0 ? 1.0 : (l < -1.0 ? -1.0 : l));
+        right[i] = (float)(r > 1.0 ? 1.0 : (r < -1.0 ? -1.0 : r));
+    }
+    for (int k = 0; k < n; k++) {
+        int bi = f->activeIdx[k];
+        double l1 = s1[k][0], r1 = s1[k][1], l2 = s2[k][0], r2 = s2[k][1];
+        f->delay[0][bi].s1 = fabs(l1) < 1e-28 ? 0.0 : l1;
+        f->delay[1][bi].s1 = fabs(r1) < 1e-28 ? 0.0 : r1;
+        f->delay[0][bi].s2 = fabs(l2) < 1e-28 ? 0.0 : l2;
+        f->delay[1][bi].s2 = fabs(r2) < 1e-28 ? 0.0 : r2;
+    }
 }

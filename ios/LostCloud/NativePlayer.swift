@@ -12,6 +12,23 @@ final class PlaybackClock: ObservableObject {
     @Published var elapsed: Double = 0
 }
 
+/// Ultra-lightweight 1-bit observable so the root TabView never re-renders on
+/// play/pause/skip/download/auto-cache changes.
+@MainActor
+final class PlaybackPresence: ObservableObject {
+    @Published var hasCurrent = false
+}
+
+/// Scoped row-indicator observable watched ONLY by the ~12 visible list cells,
+/// never by the 1,500-row List parent.
+@MainActor
+final class PlaybackRowState: ObservableObject {
+    @Published var currentID: String?
+    @Published var isPlaying = false
+    @Published var offlineIDs: Set<String> = []
+    @Published var downloadingIDs: Set<String> = []
+}
+
 /// Encapsulates a single AVPlayer deck (active, pre-rolled standby, or outgoing crossfade).
 private final class PlaybackDeck: @unchecked Sendable {
     let id = UUID()
@@ -28,6 +45,7 @@ private final class PlaybackDeck: @unchecked Sendable {
     var statusObserver: NSKeyValueObservation?
     var durationObserver: NSKeyValueObservation?
     var standbyStatusObserver: NSKeyValueObservation?
+    private var tornDown = false
 
     init(track: Track, isDirect: Bool, stream: AudioStream?, streamToken: UUID) {
         self.track = track
@@ -54,14 +72,19 @@ private final class PlaybackDeck: @unchecked Sendable {
     }
 
     func teardown() {
+        guard !tornDown else { return }
+        tornDown = true
         mixTask?.cancel()
         mixTask = nil
         standbyStatusObserver?.invalidate()
         standbyStatusObserver = nil
         detachActiveObservers()
         player.pause()
-        player.replaceCurrentItem(with: nil)
         stream = nil
+        let dying = player
+        DispatchQueue.global(qos: .utility).async {
+            dying.replaceCurrentItem(with: nil)
+        }
     }
 }
 
@@ -69,11 +92,29 @@ private final class PlaybackDeck: @unchecked Sendable {
 final class PlayerStore: ObservableObject {
     typealias RepeatMode = PlaybackRepeatMode
 
-    @Published private(set) var current: Track?
-    @Published private(set) var isPlaying = false
+    let presence = PlaybackPresence()
+    let rowState = PlaybackRowState()
+
+    @Published private(set) var current: Track? {
+        didSet {
+            let has = current != nil
+            if presence.hasCurrent != has { presence.hasCurrent = has }
+            let id = current?.id
+            if rowState.currentID != id { rowState.currentID = id }
+        }
+    }
+    @Published private(set) var isPlaying = false {
+        didSet {
+            if rowState.isPlaying != isPlaying { rowState.isPlaying = isPlaying }
+        }
+    }
     let clock = PlaybackClock()
     private(set) var elapsed: Double = 0 {
-        didSet { clock.elapsed = elapsed }
+        didSet {
+            if elapsed == 0 || abs(clock.elapsed - elapsed) >= 0.20 {
+                clock.elapsed = elapsed
+            }
+        }
     }
     @Published private(set) var duration: Double = 0
     @Published private(set) var queue: [Track] = []
@@ -116,9 +157,17 @@ final class PlayerStore: ObservableObject {
             }
         }
     }
-    @Published private(set) var offlineIDs: Set<String> = []
+    @Published private(set) var offlineIDs: Set<String> = [] {
+        didSet {
+            if rowState.offlineIDs != offlineIDs { rowState.offlineIDs = offlineIDs }
+        }
+    }
     @Published private(set) var offlineTracks: [Track] = []
-    @Published private(set) var downloadingIDs: Set<String> = []
+    @Published private(set) var downloadingIDs: Set<String> = [] {
+        didSet {
+            if rowState.downloadingIDs != downloadingIDs { rowState.downloadingIDs = downloadingIDs }
+        }
+    }
     @Published var errorMessage: String?
 
     /// Exact playback clock for display; reading it does not publish or persist updates.
@@ -204,6 +253,7 @@ final class PlayerStore: ObservableObject {
     private var offlineArtworkURLs: [String: URL] = [:]
     private var downloads: [String: DownloadJob] = [:]
     private var offlineDirectory: URL
+    private var offlineLoadTask: Task<Void, Never>?
 
     init(server: URL) {
         let defaults = UserDefaults.standard
@@ -236,6 +286,7 @@ final class PlayerStore: ObservableObject {
     deinit {
         artworkTask?.cancel()
         preloadTask?.cancel()
+        offlineLoadTask?.cancel()
         deferredStartTask?.cancel()
         snapshotWorkItem?.cancel()
         nowPlayingWorkItem?.cancel()
@@ -753,7 +804,7 @@ final class PlayerStore: ObservableObject {
         offlineArtworkURLs[track.id]
     }
 
-    private static func cachedArtworkURL(_ entry: OfflineEntry, folder: URL) -> URL? {
+    nonisolated private static func cachedArtworkURL(_ entry: OfflineEntry, folder: URL) -> URL? {
         guard let filename = entry.artworkFile else { return nil }
         let file = folder.appendingPathComponent(filename)
         guard fileSize(file) > 0, var components = URLComponents(url: file, resolvingAgainstBaseURL: false) else { return nil }
@@ -1496,7 +1547,7 @@ final class PlayerStore: ObservableObject {
         deck.detachActiveObservers()
 
         deck.timeObserver = deck.player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.10, preferredTimescale: 600), queue: .main
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
         ) { [weak self, weak deck] _ in
             Task { @MainActor [weak self, weak deck] in
                 guard let self, let deck, self.activeDeck === deck,
@@ -1743,13 +1794,14 @@ final class PlayerStore: ObservableObject {
         let local = offlineArtworkURL(for: track)
         let remote = serverURL.flatMap { artworkURL(track, baseURL: $0) }
         guard local != nil || remote != nil else { return }
-        if let cached = ArtworkLoader.cachedImage(local: local, remote: remote, pixels: 1024) {
+        // 512 px is Retina-crisp on Lock Screen and transfers 4x less data over MediaRemote XPC than 1024 px.
+        if let cached = ArtworkLoader.cachedImage(local: local, remote: remote, pixels: 512) {
             artwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             updateNowPlaying()
             return
         }
         artworkTask = Task { [weak self] in
-            guard let image = await ArtworkLoader.image(local: local, remote: remote),
+            guard let image = await ArtworkLoader.image(local: local, remote: remote, pixels: 512),
                   !Task.isCancelled, let self, self.itemGeneration == generation else { return }
             self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             self.updateNowPlaying()
@@ -1758,36 +1810,65 @@ final class PlayerStore: ObservableObject {
 
     // MARK: - Persistent Offline Audio
 
+    private struct ScannedOfflineIndex: Sendable {
+        let entries: [String: OfflineEntry]
+        let artworkURLs: [String: URL]
+        let automaticSizes: [String: Int64]
+        let lastUse: [String: Date]
+    }
+
     private func loadOfflineIndex() {
-        let manager = FileManager.default
-        do {
-            try manager.createDirectory(at: offlineDirectory, withIntermediateDirectories: true)
-            var directory = offlineDirectory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? directory.setResourceValues(values)
-            let entries = try manager.contentsOfDirectory(at: offlineDirectory, includingPropertiesForKeys: nil)
-            for folder in entries where !folder.lastPathComponent.hasPrefix(".") {
-                let manifest = folder.appendingPathComponent("manifest.json")
-                guard let data = try? Data(contentsOf: manifest),
-                      let entry = try? JSONDecoder().decode(OfflineEntry.self, from: data),
-                      folder.lastPathComponent == Self.fileKey(entry.id),
-                      entry.track.map({ $0.id == entry.id }) ?? true,
-                      Self.safeFilename(entry.audioFile, prefix: "audio"),
-                      entry.artworkFile.map({ Self.safeFilename($0, prefix: "artwork") }) ?? true,
-                      Self.fileSize(folder.appendingPathComponent(entry.audioFile)) > 0 else { continue }
-                if entry.automatic == true {
-                    automaticSizes[entry.id] = Int64(Self.fileSize(folder.appendingPathComponent(entry.audioFile)))
-                    lastUse[entry.id] = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        offlineLoadTask?.cancel()
+        let directory = offlineDirectory
+        let targetServer = serverURL
+        offlineLoadTask = Task { [weak self] in
+            let scanned: ScannedOfflineIndex? = await Task.detached(priority: .userInitiated) {
+                let manager = FileManager.default
+                do {
+                    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    var dir = directory
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? dir.setResourceValues(values)
+                    let folders = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+                    var entries: [String: OfflineEntry] = [:]
+                    var artworkURLs: [String: URL] = [:]
+                    var autoSizes: [String: Int64] = [:]
+                    var used: [String: Date] = [:]
+                    let decoder = JSONDecoder()
+                    for folder in folders where !folder.lastPathComponent.hasPrefix(".") {
+                        if Task.isCancelled { return nil }
+                        let manifest = folder.appendingPathComponent("manifest.json")
+                        guard let data = try? Data(contentsOf: manifest),
+                              let entry = try? decoder.decode(OfflineEntry.self, from: data),
+                              folder.lastPathComponent == Self.fileKey(entry.id),
+                              entry.track.map({ $0.id == entry.id }) ?? true,
+                              Self.safeFilename(entry.audioFile, prefix: "audio"),
+                              entry.artworkFile.map({ Self.safeFilename($0, prefix: "artwork") }) ?? true else { continue }
+                        let audioSize = Self.fileSize(folder.appendingPathComponent(entry.audioFile))
+                        guard audioSize > 0 else { continue }
+                        if entry.automatic == true {
+                            autoSizes[entry.id] = Int64(audioSize)
+                            used[entry.id] = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                        }
+                        entries[entry.id] = entry
+                        artworkURLs[entry.id] = Self.cachedArtworkURL(entry, folder: folder)
+                    }
+                    return ScannedOfflineIndex(entries: entries, artworkURLs: artworkURLs, automaticSizes: autoSizes, lastUse: used)
+                } catch {
+                    return nil
                 }
-                offlineEntries[entry.id] = entry
-                offlineArtworkURLs[entry.id] = Self.cachedArtworkURL(entry, folder: folder)
+            }.value
+            guard !Task.isCancelled, let self, self.serverURL == targetServer, let scanned else { return }
+            for (id, entry) in scanned.entries where self.offlineEntries[id] == nil {
+                self.offlineEntries[id] = entry
+                if let art = scanned.artworkURLs[id] { self.offlineArtworkURLs[id] = art }
+                if let sz = scanned.automaticSizes[id] { self.automaticSizes[id] = sz }
+                if let dt = scanned.lastUse[id] { self.lastUse[id] = dt }
             }
-            trimAutomatic(keeping: nil)
-            offlineIDs = Set(offlineEntries.keys)
-            updateOfflineTracks()
-        } catch {
-            errorMessage = "Не удалось открыть локальное хранилище: \(error.localizedDescription)"
+            self.trimAutomatic(keeping: nil)
+            self.offlineIDs = Set(self.offlineEntries.keys)
+            self.updateOfflineTracks()
         }
     }
 
@@ -1855,11 +1936,11 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    private static func fileKey(_ id: String) -> String {
+    nonisolated private static func fileKey(_ id: String) -> String {
         SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func safeFilename(_ filename: String, prefix: String) -> Bool {
+    nonisolated private static func safeFilename(_ filename: String, prefix: String) -> Bool {
         !filename.isEmpty && (filename == prefix || filename.hasPrefix(prefix + ".")) &&
             filename.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\")) == nil && filename != "." && filename != ".."
     }
