@@ -136,6 +136,7 @@ private actor ArtworkPipeline {
     }
 
     nonisolated private static let images = ArtworkMemory()
+    nonisolated private static let launchedAt = ProcessInfo.processInfo.systemUptime
 
     nonisolated private static func key(for url: URL, pixels: Int) -> String {
         "\(pixels):\(url.absoluteString)"
@@ -146,11 +147,13 @@ private actor ArtworkPipeline {
             (pixels < 1024 ? images.image(key(for: url, pixels: 1024)) : nil)
     }
 
-    /// Synchronous RAM + disk-cache hit for small thumbnails so visible covers
-    /// appear on frame 1 at cold launch without flashing orange placeholders.
+    /// Synchronous RAM + disk-cache hit for small thumbnails during cold launch so visible covers
+    /// appear on frame 1 without flashing orange placeholders, without ever blocking rapid swipes later.
     nonisolated static func cachedOrDiskThumbnail(for url: URL, pixels: Int) -> UIImage? {
         if let hit = cached(for: url, pixels: pixels) { return hit }
-        guard pixels <= 192, let bytes = ArtworkDisk.readSync(url),
+        guard pixels <= 192,
+              ProcessInfo.processInfo.systemUptime - launchedAt < 2.0,
+              let bytes = ArtworkDisk.readSync(url),
               let decoded = decode(bytes, pixels: pixels) else { return nil }
         images.insert(decoded, key: key(for: url, pixels: pixels))
         return decoded

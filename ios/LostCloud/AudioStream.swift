@@ -19,7 +19,7 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
     private let io = DispatchQueue(label: "LostCloud.audio.io", qos: .userInitiated)
     private let source: URL
     private let file: URL
-    private let handle: FileHandle
+    private var handle: FileHandle?
     private var pending: [AVAssetResourceLoadingRequest] = []
     private var ranges = AudioRanges()
     private var transfer: URLSessionDataTask?
@@ -41,18 +41,26 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
         self.source = source
         self.onFailure = onFailure
         self.completion = completion
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lc-stream-" + UUID().uuidString)
-        try Data().write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
-        file = url
-        handle = try FileHandle(forUpdating: url)
+        self.file = FileManager.default.temporaryDirectory.appendingPathComponent("lc-stream-" + UUID().uuidString)
         super.init()
-        // The open descriptor keeps the bytes alive even after manual removal.
     }
 
     deinit {
         transfer?.cancel()
-        try? handle.close()
-        try? FileManager.default.removeItem(at: file)
+        let closedHandle = handle
+        let fileToRemove = file
+        DispatchQueue.global(qos: .utility).async {
+            try? closedHandle?.close()
+            try? FileManager.default.removeItem(at: fileToRemove)
+        }
+    }
+
+    private func ensureHandle() throws -> FileHandle {
+        if let handle { return handle }
+        try Data().write(to: file, options: .completeFileProtectionUntilFirstUserAuthentication)
+        let opened = try FileHandle(forUpdating: file)
+        handle = opened
+        return opened
     }
 
     func makeAsset() -> AVURLAsset {
@@ -106,8 +114,9 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
             while offset < end {
                 let count = min(Int(end - offset), ranges.available(at: Int(offset)))
                 guard count > 0 else { return false }
-                try handle.seek(toOffset: UInt64(offset))
-                guard let bytes = try handle.read(upToCount: count), bytes.count == count else {
+                let fh = try ensureHandle()
+                try fh.seek(toOffset: UInt64(offset))
+                guard let bytes = try fh.read(upToCount: count), bytes.count == count else {
                     throw URLError(.cannotOpenFile)
                 }
                 data.respond(with: bytes)
@@ -160,13 +169,14 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
                             self.validator = tag
                         }
                     }
+                    let fh = try self.ensureHandle()
                     if self.ranges.size == 0,
                        let available = try? self.file.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
                        available < total + (128 << 20) {
                         throw URLError(.cannotWriteToFile)
                     }
-                    try self.handle.seek(toOffset: UInt64(range.lowerBound))
-                    try self.handle.write(contentsOf: data)
+                    try fh.seek(toOffset: UInt64(range.lowerBound))
+                    try fh.write(contentsOf: data)
                     try self.ranges.record(range.lowerBound..<(range.lowerBound + data.count), total: total)
                     if self.ranges.complete && !self.completed {
                         self.completed = true

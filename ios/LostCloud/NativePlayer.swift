@@ -139,6 +139,11 @@ final class PlayerStore: ObservableObject {
     private var fadeIsCrossfade = false
 
     private var preloadTask: Task<Void, Never>?
+    private var deferredStartTask: Task<Void, Never>?
+    private var lastTrackStartWall: TimeInterval = 0
+    private var audioSessionActive = false
+    private var snapshotWorkItem: DispatchWorkItem?
+    private var nowPlayingWorkItem: DispatchWorkItem?
     private var preloadStreams: [String: AudioStream] = [:]
     private var preloadWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var preloadFailedIDs: Set<String> = []
@@ -231,6 +236,9 @@ final class PlayerStore: ObservableObject {
     deinit {
         artworkTask?.cancel()
         preloadTask?.cancel()
+        deferredStartTask?.cancel()
+        snapshotWorkItem?.cancel()
+        nowPlayingWorkItem?.cancel()
         fadeTimer?.cancel()
         activeDeck?.teardown()
         standbyDeck?.teardown()
@@ -258,6 +266,12 @@ final class PlayerStore: ObservableObject {
         artworkTask?.cancel()
         preloadTask?.cancel()
         preloadTask = nil
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        snapshotWorkItem?.cancel()
+        snapshotWorkItem = nil
+        nowPlayingWorkItem?.cancel()
+        nowPlayingWorkItem = nil
         prunePreloadStreams(keeping: [])
         preloadFailedIDs.removeAll()
         activeDeck?.teardown()
@@ -374,28 +388,44 @@ final class PlayerStore: ObservableObject {
 
     private func persistQueueSnapshot() {
         guard !isRestoring, let server = serverURL, let index = queueIndex, queue.indices.contains(index) else { return }
-        let snapshot = QueueSessionSnapshot(
-            server: server.absoluteString,
-            queue: queue,
-            queueIndex: index,
-            shuffle: shuffle,
-            repeatMode: repeatMode,
-            shuffleHistory: shuffleHistory,
-            shufflePosition: shufflePosition,
-            shuffleRemaining: shuffleRemaining
-        )
-        let url = Self.sessionFileURL(for: server)
-        sessionWriterQueue.async {
-            let folder = url.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            var excluded = folder
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? excluded.setResourceValues(values)
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        snapshotWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, let currentServer = self.serverURL, currentServer == server,
+                  let currentIndex = self.queueIndex, self.queue.indices.contains(currentIndex) else { return }
+            let snapshot = QueueSessionSnapshot(
+                server: currentServer.absoluteString,
+                queue: self.queue,
+                queueIndex: currentIndex,
+                shuffle: self.shuffle,
+                repeatMode: self.repeatMode,
+                shuffleHistory: self.shuffleHistory,
+                shufflePosition: self.shufflePosition,
+                shuffleRemaining: self.shuffleRemaining
+            )
+            let url = Self.sessionFileURL(for: currentServer)
+            self.sessionWriterQueue.async {
+                let folder = url.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var excluded = folder
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? excluded.setResourceValues(values)
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                }
             }
         }
+        snapshotWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: item)
+    }
+
+    private func scheduleNowPlayingUpdate(delay: TimeInterval = 0.14) {
+        nowPlayingWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.updateNowPlaying()
+        }
+        nowPlayingWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private func persistPlayback() {
@@ -464,16 +494,15 @@ final class PlayerStore: ObservableObject {
 
     func swipeToNeighbor(forward: Bool) {
         guard swipeNeighbor(forward: forward) != nil else { return }
-        let wasPlaying = isPlaying
+        let wasPlaying = isPlaying || wantsPlayback
         if forward {
-            advance(automatically: false)
+            advance(automatically: false, autoplay: wasPlaying)
         } else if shuffle {
             shufflePosition -= 1
-            startTrack(at: shuffleHistory[shufflePosition], allowStandbyPromotion: true)
+            startTrack(at: shuffleHistory[shufflePosition], allowStandbyPromotion: true, autoplay: wasPlaying)
         } else if let index = queueIndex {
-            startTrack(at: index > 0 ? index - 1 : queue.count - 1, allowStandbyPromotion: true)
+            startTrack(at: index > 0 ? index - 1 : queue.count - 1, allowStandbyPromotion: true, autoplay: wasPlaying)
         }
-        if !wasPlaying { pause() }
     }
 
     /// Makes a temporary shareable copy without changing the offline library.
@@ -751,9 +780,86 @@ final class PlayerStore: ObservableObject {
 
     // MARK: - Dual-Deck Playback, Crossfade & Gapless Handoff
 
-    private func startTrack(at index: Int, allowStandbyPromotion: Bool) {
+    private func startTrack(at index: Int, allowStandbyPromotion: Bool, autoplay: Bool = true) {
         guard queue.indices.contains(index), let endpoint = audioEndpoint else { return }
         let track = queue[index]
+        let now = ProcessInfo.processInfo.systemUptime
+        let isRapidBurst = (now - lastTrackStartWall) < 0.35
+        lastTrackStartWall = now
+
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+
+        queueIndex = index
+        current = track
+        elapsed = 0
+        reachedEnd = false
+        pendingSeek = nil
+        itemGeneration = UUID()
+        errorMessage = nil
+
+        // Fast path when swiping while paused: update metadata instantly without allocating
+        // AVPlayer, touching AVAudioSession, or creating stream temp files.
+        if !autoplay {
+            stopOutgoingFade(restoreActiveVolume: false)
+            if activeDeck != nil {
+                activeDeck?.teardown()
+                activeDeck = nil
+            }
+            if standbyDeck?.track.id != track.id {
+                standbyDeck?.teardown()
+                standbyDeck = nil
+            }
+            duration = Self.validDuration(track.duration) ?? 0
+            restoredPosition = 0
+            wantsPlayback = false
+            isPlaying = false
+            loadArtwork(for: track, generation: itemGeneration)
+            persistPlayback()
+            persistQueueSnapshot()
+            scheduleNowPlayingUpdate()
+            refreshLookahead()
+            return
+        }
+
+        let hasReadyStandby = allowStandbyPromotion
+            && standbyDeck?.track.id == track.id
+            && standbyDeck?.player.currentItem != nil
+            && standbyDeck?.player.currentItem?.status != .failed
+
+        // During rapid swipes without a pre-warmed standby deck, update the UI at 120 fps
+        // immediately and defer heavy AVPlayer/AudioStream startup until swiping settles (160 ms).
+        if isRapidBurst && !hasReadyStandby {
+            stopOutgoingFade(restoreActiveVolume: false)
+            if let old = activeDeck {
+                old.teardown()
+                activeDeck = nil
+            }
+            standbyDeck?.teardown()
+            standbyDeck = nil
+            duration = Self.validDuration(track.duration) ?? 0
+            restoredPosition = 0
+            wantsPlayback = true
+            isPlaying = true
+            let generation = itemGeneration
+            loadArtwork(for: track, generation: generation)
+            persistPlayback()
+            persistQueueSnapshot()
+            scheduleNowPlayingUpdate()
+            deferredStartTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
+                guard let self, !Task.isCancelled, self.itemGeneration == generation,
+                      self.wantsPlayback, let ep = self.audioEndpoint else { return }
+                self.restoredPosition = nil
+                let deck = self.buildDeck(for: track, endpoint: ep, direct: false)
+                deck.player.volume = 1.0
+                self.activeDeck = deck
+                self.attachActiveObservers(to: deck)
+                self.resume()
+                self.refreshLookahead()
+            }
+            return
+        }
 
         // If an older track is currently playing, gently micro-fade it out over 65 ms
         // so manual skips never click mid-waveform while the new track starts immediately.
@@ -764,11 +870,7 @@ final class PlayerStore: ObservableObject {
         activeDeck = nil
 
         let nextDeck: PlaybackDeck
-        if allowStandbyPromotion,
-           let standby = standbyDeck,
-           standby.track.id == track.id,
-           standby.player.currentItem != nil,
-           standby.player.currentItem?.status != .failed {
+        if hasReadyStandby, let standby = standbyDeck {
             standbyDeck = nil
             standby.standbyStatusObserver?.invalidate()
             standby.standbyStatusObserver = nil
@@ -790,32 +892,35 @@ final class PlayerStore: ObservableObject {
         activeDeck = nextDeck
         attachActiveObservers(to: nextDeck)
 
-        queueIndex = index
-        current = track
-        elapsed = 0
         let itemDur = nextDeck.player.currentItem.flatMap { Self.validDuration($0.duration.seconds) }
         duration = itemDur ?? Self.validDuration(track.duration) ?? 0
-        reachedEnd = false
-        pendingSeek = nil
-        itemGeneration = UUID()
         restoredPosition = nil
         loadArtwork(for: track, generation: itemGeneration)
-        errorMessage = nil
         persistPlayback()
         persistQueueSnapshot()
-        updateNowPlaying()
         resume()
         refreshLookahead()
     }
 
     private func resume() {
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
         if let position = restoredPosition, let track = current, let endpoint = audioEndpoint {
             restoredPosition = nil
-            let deck = buildDeck(for: track, endpoint: endpoint, direct: false)
+            let deck: PlaybackDeck
+            if let standby = standbyDeck, standby.track.id == track.id,
+               standby.player.currentItem != nil, standby.player.currentItem?.status != .failed {
+                standbyDeck = nil
+                standby.standbyStatusObserver?.invalidate()
+                standby.standbyStatusObserver = nil
+                deck = standby
+            } else {
+                deck = buildDeck(for: track, endpoint: endpoint, direct: false)
+            }
             activeDeck?.teardown()
             activeDeck = deck
             attachActiveObservers(to: deck)
-            seek(position)
+            if position > 0 { seek(position) }
             refreshLookahead()
         }
         guard let deck = activeDeck, deck.player.currentItem != nil else { return }
@@ -829,12 +934,14 @@ final class PlayerStore: ObservableObject {
         }
         do {
             let session = AVAudioSession.sharedInstance()
-            // Karaoke temporarily owns a play-and-record session; leave it intact
-            // when the user resumes or advances to the next track.
-            if session.category != .playAndRecord {
-                try session.setCategory(.playback, mode: .default)
+            // Avoid redundant synchronous mediaserverd XPC calls on every track skip.
+            if !audioSessionActive || (session.category != .playback && session.category != .playAndRecord) {
+                if session.category != .playAndRecord {
+                    try session.setCategory(.playback, mode: .default)
+                }
+                try session.setActive(true)
+                audioSessionActive = true
             }
-            try session.setActive(true)
             if reachedEnd {
                 reachedEnd = false
                 elapsed = 0
@@ -848,6 +955,7 @@ final class PlayerStore: ObservableObject {
             deck.player.play()
             updateNowPlaying()
         } catch {
+            audioSessionActive = false
             wantsPlayback = false
             isPlaying = false
             errorMessage = "Не удалось начать воспроизведение: \(error.localizedDescription)"
@@ -856,6 +964,8 @@ final class PlayerStore: ObservableObject {
     }
 
     private func pause() {
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
         resumeAfterInterruption = false
         wantsPlayback = false
         stopOutgoingFade(restoreActiveVolume: true)
@@ -920,23 +1030,23 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    private func advance(automatically: Bool) {
+    private func advance(automatically: Bool, autoplay: Bool = true) {
         guard let index = queueIndex, queue.indices.contains(index) else { return }
         if automatically && repeatMode == .one {
             if standbyDeck?.track.id == queue[index].id, standbyDeck?.player.currentItem != nil {
-                startTrack(at: index, allowStandbyPromotion: true)
+                startTrack(at: index, allowStandbyPromotion: true, autoplay: autoplay)
             } else {
                 stopOutgoingFade(restoreActiveVolume: true)
                 reachedEnd = false
                 elapsed = 0
                 activeDeck?.player.seek(to: .zero)
-                resume()
+                if autoplay { resume() }
                 refreshLookahead()
             }
             return
         }
         if let nextIndex = consumeNextQueueIndex(automatically: automatically) {
-            startTrack(at: nextIndex, allowStandbyPromotion: true)
+            startTrack(at: nextIndex, allowStandbyPromotion: true, autoplay: autoplay)
         } else if automatically {
             stopOutgoingFade(restoreActiveVolume: true)
             reachedEnd = true
@@ -1081,7 +1191,22 @@ final class PlayerStore: ObservableObject {
         }
 
         ensureShuffleBuffer()
-        prepareStandbyDeck(currentIndex: currentIdx, endpoint: endpoint)
+        // Drop an obsolete standby deck right away, but defer constructing the new
+        // standby AVPlayer + AudioStream until swiping settles so rapid paging stays 120 fps.
+        let expectedNextID: String? = QueuePlanner.peekNextIndex(
+            currentIndex: currentIdx,
+            queueCount: queue.count,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            automatically: true,
+            history: shuffleHistory,
+            position: shufflePosition,
+            remaining: shuffleRemaining
+        ).flatMap { queue.indices.contains($0) ? queue[$0].id : nil }
+        if let existing = standbyDeck, existing.track.id != expectedNextID {
+            existing.teardown()
+            standbyDeck = nil
+        }
         schedulePreload(currentIndex: currentIdx, endpoint: endpoint)
     }
 
@@ -1173,11 +1298,15 @@ final class PlayerStore: ObservableObject {
         let audioPreloadEnabled = preloadEnabled
 
         preloadTask = Task { @MainActor [weak self] in
-            // Brief debounce prevents network churn when the user taps Next repeatedly.
-            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
-            guard let self, !Task.isCancelled, self.serverURL == server else { return }
+            // Debounce prevents AVPlayer/network churn when the user rapidly swipes covers.
+            do { try await Task.sleep(nanoseconds: 420_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.serverURL == server, self.queueIndex == currentIndex else { return }
 
-            // Warm full-size and thumbnail covers for all 3 upcoming tracks for instant swiping & Lock Screen.
+            if self.wantsPlayback || self.isPlaying {
+                self.prepareStandbyDeck(currentIndex: currentIndex, endpoint: endpoint)
+            }
+
+            // Warm full-size covers for upcoming tracks (and immediate previous neighbor) for smooth swiping.
             for track in upcomingTracks {
                 guard !Task.isCancelled, self.serverURL == server else { return }
                 let local = self.offlineArtworkURL(for: track)
@@ -1187,7 +1316,7 @@ final class PlayerStore: ObservableObject {
                 }
             }
 
-            guard audioPreloadEnabled else { return }
+            guard audioPreloadEnabled && (self.wantsPlayback || self.isPlaying) else { return }
 
             // Preload upcoming audio tracks sequentially (+1 -> +2 -> +3) so Track +1 gets
             // 100% of available bandwidth before Track +2 begins.
@@ -1478,6 +1607,7 @@ final class PlayerStore: ObservableObject {
         switch type {
         case .began:
             interrupted = true
+            audioSessionActive = false
             resumeAfterInterruption = wantsPlayback
             wantsPlayback = false
             stopOutgoingFade(restoreActiveVolume: true)

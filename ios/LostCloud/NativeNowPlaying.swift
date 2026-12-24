@@ -89,14 +89,6 @@ struct PlayerTransition: View {
                 let currentTitleY = mix(miniCenterY, titleY, p)
 
                 ZStack {
-                    // Keep both adjacent covers warm before a swipe starts.
-                    ForEach(0..<2, id: \.self) { index in
-                        if let neighbor = player.swipeNeighbor(forward: index == 1) {
-                            TrackArtwork(track: neighbor, library: library, player: player, size: 44, corner: 8)
-                                .opacity(0).frame(width: 1, height: 1)
-                                .position(x: -100, y: -100).allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
                     Color(uiColor: .systemGroupedBackground)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
