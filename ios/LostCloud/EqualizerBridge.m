@@ -80,9 +80,15 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount count,
 }
 
 AVAudioMix *LCMakeAudioMix(AVAssetTrack *track) {
-    MTAudioProcessingTapCallbacks callbacks = {
-        kMTAudioProcessingTapCallbacksVersion_0, NULL, tapInit, tapFinalize, tapPrepare, NULL, tapProcess
-    };
+    MTAudioProcessingTapCallbacks callbacks;
+    memset(&callbacks, 0, sizeof(callbacks));
+    callbacks.version = kMTAudioProcessingTapCallbacksVersion_0;
+    callbacks.clientInfo = NULL;
+    callbacks.init = tapInit;
+    callbacks.finalize = tapFinalize;
+    callbacks.prepare = tapPrepare;
+    callbacks.unprepare = NULL;
+    callbacks.process = tapProcess;
     MTAudioProcessingTapRef tap = NULL;
     if (MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
         kMTAudioProcessingTapCreationFlag_PreEffects, &tap) != noErr) return nil;
