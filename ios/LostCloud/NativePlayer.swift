@@ -644,10 +644,11 @@ final class PlayerStore: ObservableObject {
                 guard let self = self, self.downloads[id]?.id == jobID else { return }
                 let destination = directory.appendingPathComponent(Self.fileKey(id), isDirectory: true)
                 let markAutomatic = automatic && !self.pendingPins.contains(id)
+                let limit = Self.audioLimit
                 let bytes: Int64 = try await Task.detached(priority: .utility) {
                     let size = Int64(Self.fileSize(stage.appendingPathComponent(entry.audioFile)))
                     if markAutomatic {
-                        guard size <= Self.audioLimit else { throw CancellationError() }
+                        guard size <= limit else { throw CancellationError() }
                         var autoEntry = entry
                         autoEntry.automatic = true
                         try JSONEncoder().encode(autoEntry).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
@@ -659,7 +660,7 @@ final class PlayerStore: ObservableObject {
                     return size
                 }.value
                 try Task.checkCancellation()
-                guard let self = self, self.downloads[id]?.id == jobID else { return }
+                guard self.downloads[id]?.id == jobID else { return }
                 if markAutomatic { entry.automatic = true }
                 self.offlineEntries[id] = entry
                 self.offlineArtworkURLs[id] = Self.cachedArtworkURL(entry, folder: destination)
