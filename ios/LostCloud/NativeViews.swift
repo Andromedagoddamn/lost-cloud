@@ -1,4 +1,45 @@
 import SwiftUI
+import UIKit
+
+enum AppAppearance: String, CaseIterable, Identifiable {
+    static let storageKey = "lostcloud.appearance"
+    case system, light, dark
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "Системная"
+        case .light: return "Светлая"
+        case .dark: return "Тёмная"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    @MainActor
+    static func applyToWindows(_ appearance: AppAppearance) {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = appearance.interfaceStyle
+            }
+        }
+    }
+}
 
 private let accent = Color(red: 0.92, green: 0.35, blue: 0.21)
 
@@ -6,12 +47,18 @@ struct NativeRootView: View {
     @StateObject private var library: LibraryStore
     @StateObject private var player: PlayerStore
     @StateObject private var listening: ListeningTracker
+    @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
     @State private var miniFrame: CGRect = .zero
     @State private var selectedTab = 0
 
+    private var appearance: AppAppearance {
+        AppAppearance(rawValue: appearanceRaw) ?? .system
+    }
+
     init() {
         let library = LibraryStore()
-        let player = PlayerStore()
+        let player = PlayerStore(server: library.serverURL)
+        player.bindLibrary(library)
         _library = StateObject(wrappedValue: library)
         _player = StateObject(wrappedValue: player)
         _listening = StateObject(wrappedValue: ListeningTracker(player: player, library: library))
@@ -37,7 +84,7 @@ struct NativeRootView: View {
             .tabItem { Label("Статистика", systemImage: "chart.bar.xaxis") }.tag(2)
 
             NativeNavigation(player: player, isActive: selectedTab == 3) {
-                SettingsScreen(store: library)
+                SettingsScreen(player: player, store: library)
             }
             .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }.tag(3)
         }
@@ -51,6 +98,10 @@ struct NativeRootView: View {
         }
         }
         .coordinateSpace(name: "playerRoot")
+        .preferredColorScheme(appearance.colorScheme)
+        .onAppear { AppAppearance.applyToWindows(appearance) }
+        .onChange(of: appearanceRaw) { _ in AppAppearance.applyToWindows(appearance) }
+        .onChange(of: library.serverURL) { player.switchServer(to: $0) }
         .task {
             await library.refresh()
             while !Task.isCancelled {
@@ -72,7 +123,7 @@ private struct NativeNavigation<Content: View>: View {
             content()
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if player.current != nil {
-                        Color.clear.frame(height: 130)
+                        Color.clear.frame(height: 76)
                             .background(GeometryReader { proxy in
                                 Color.clear.preference(key: MiniPlayerFrameKey.self, value: isActive ? proxy.frame(in: .named("playerRoot")) : .zero)
                             })
@@ -349,6 +400,9 @@ struct TrackActions: View {
         Button { player.play(track, within: queue, using: library) } label: { Label("Воспроизвести", systemImage: "play") }
         if let artist = artist { Button(action: artist) { Label("Исполнитель", systemImage: "person.crop.circle") } }
         if player.isOffline(track) {
+            if player.isAutomatic(track) {
+                Button { player.pin(track) } label: { Label("Хранить постоянно", systemImage: "pin") }
+            }
             Button { player.removeOffline(track) } label: { Label("Убрать с устройства", systemImage: "arrow.down.circle.badge.minus") }
         } else {
             Button { Task { await player.download(track, using: library) } } label: { Label("Сохранить на устройство", systemImage: "arrow.down.circle") }

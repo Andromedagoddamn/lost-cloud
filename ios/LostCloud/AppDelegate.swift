@@ -26,6 +26,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
+        let saved = AppAppearance(rawValue: UserDefaults.standard.string(forKey: AppAppearance.storageKey) ?? "") ?? .system
+        window.overrideUserInterfaceStyle = saved.interfaceStyle
         window.rootViewController = UIHostingController(rootView: NativeRootView())
         self.window = window
         window.makeKeyAndVisible()

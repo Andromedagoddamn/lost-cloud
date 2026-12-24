@@ -25,7 +25,7 @@ struct EqualizerScreen: View {
                 } label: { Label("Выбрать пресет", systemImage: "slider.vertical.3") }
                 Button("Сбросить настройки") { gains = [0,0,0,0,0]; persist() }
             } footer: {
-                Text("Звук обрабатывается сервером. Для треков, сохранённых на устройстве, используется оригинальная запись.")
+                Text("Настройки сразу меняют звук на этом устройстве, в том числе без сети. Оригинальный файл остаётся без изменений.")
             }
             Section("Частоты") {
                 ForEach(0..<5, id: \.self) { index in
@@ -40,13 +40,31 @@ struct EqualizerScreen: View {
                     }.padding(.vertical, 4)
                 }
             }
+            Section {
+                VStack(spacing: 5) {
+                    HStack {
+                        Text("Кроссфейд").font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(player.crossfadeSeconds == 0 ? "Бесшовно" : "\(Int(player.crossfadeSeconds)) с")
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $player.crossfadeSeconds, in: 0...PlaybackSettings.maxCrossfade, step: 1)
+                        .accessibilityLabel("Кроссфейд")
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("Переходы")
+            } footer: {
+                Text("На 0 с треки переключаются бесшовно без паузы. Увеличьте время для плавного наложения треков.")
+            }
         }
         .navigationTitle("Эквалайзер")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Готово") { dismiss() } } }
         .onAppear {
             let values = encodedGains.split(separator: ",").compactMap { Double($0) }
-            if values.count == 5 { gains = values }
+            if values.count == 5, values.allSatisfy({ (-12...12).contains($0) }) { gains = values }
         }
     }
 

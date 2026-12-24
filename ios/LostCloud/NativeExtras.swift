@@ -70,6 +70,9 @@ private func extrasError(_ error: Error) -> String {
 
 @MainActor
 struct SettingsScreen: View {
+    @ObservedObject var player: PlayerStore
+    @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
+    @State private var confirmClear = false
     @ObservedObject var store: LibraryStore
 
     @State private var serverText = ""
@@ -88,6 +91,16 @@ struct SettingsScreen: View {
 
     var body: some View {
         Form {
+            Section(header: Text("Оформление")) {
+                Picker("Тема", selection: $appearanceRaw) {
+                    ForEach(AppAppearance.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Тема оформления")
+            }
+
             Section(header: Text("Сервер"), footer: Text("Укажите корневой адрес сервера, например https://example.com:8765.")) {
                 TextField("Адрес сервера", text: $serverText)
                     .keyboardType(.URL)
@@ -102,6 +115,44 @@ struct SettingsScreen: View {
                 if let serverMessage = serverMessage {
                     Text(serverMessage).foregroundColor(.secondary)
                 }
+            }
+
+            Section {
+                VStack(spacing: 6) {
+                    HStack {
+                        Text("Переход между треками")
+                        Spacer()
+                        Text(player.crossfadeSeconds == 0 ? "Бесшовно" : "\(Int(player.crossfadeSeconds)) с")
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $player.crossfadeSeconds, in: 0...PlaybackSettings.maxCrossfade, step: 1)
+                        .accessibilityLabel("Кроссфейд")
+                        .accessibilityValue(player.crossfadeSeconds == 0 ? "Бесшовно, без наложения" : "\(Int(player.crossfadeSeconds)) секунд")
+                }
+                .padding(.vertical, 2)
+
+                Toggle("Предзагрузка следующих треков", isOn: $player.preloadEnabled)
+            } header: {
+                Text("Воспроизведение")
+            } footer: {
+                Text("При 0 с треки идут бесшовно без пауз. При 1–12 с конец композиции плавно перетекает в следующую. Предзагрузка заранее подготавливает 3 следующих трека в очереди и их обложки для мгновенного переключения.")
+            }
+
+            Section {
+                HStack {
+                    Text("Прослушанные треки")
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: player.automaticBytes, countStyle: .binary))
+                        .foregroundColor(.secondary)
+                }
+                Button("Очистить автосохранённые треки", role: .destructive) { confirmClear = true }
+                    .disabled(player.automaticBytes == 0)
+                    .confirmationDialog("Удалить автосохранённые треки с устройства?", isPresented: $confirmClear) {
+                        Button("Удалить", role: .destructive) { player.clearAutomatic() }
+                    }
+            } footer: {
+                Text("До 2 ГБ для прослушанных треков. Старые копии удаляются первыми. Чтобы оставить трек, выберите «Хранить постоянно» в его меню. Сохранённые вручную треки остаются после очистки.")
             }
 
             Section(header: Text("SoundCloud"), footer: Text("Оставьте токен и cookie пустыми, чтобы сохранить текущие значения.")) {

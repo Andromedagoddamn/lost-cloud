@@ -44,23 +44,42 @@ struct PlayerTransition: View {
         GeometryReader { geo in
             if let track = player.current {
                 let size = geo.size
+                let rootOrigin = geo.frame(in: .named("playerRoot")).origin
+                let localMini = CGRect(
+                    x: miniFrame.minX - rootOrigin.x,
+                    y: miniFrame.minY - rootOrigin.y,
+                    width: miniFrame.width,
+                    height: miniFrame.height
+                )
                 let p = min(1, max(0, progress))
-                let wide = size.width > 600 && size.width > size.height * 1.15
-                let artSize = wide ? max(80, min(420, size.height - 70, size.width * 0.40)) : max(80, min(340, size.width - 56, size.height - 360))
-                let artX = wide ? max(25 + artSize / 2, (size.width - 460) / 2) : size.width / 2
-                let detailX = wide ? min(size.width - 235, artX + artSize / 2 + 235) : size.width / 2
-                let detailWidth = wide ? min(400, size.width * 0.43) : min(520, size.width - 50)
-                let extrasY = wide ? size.height / 2 + 85 : size.height - 52
-                let progressY = extrasY - 72
-                let titleY = progressY - 82
-                let artY = wide ? size.height / 2 : max(32 + artSize / 2, titleY - 122 - artSize / 2)
+                let wide = size.width > 560 && size.width > size.height * 1.15
+                let artSize = wide ? max(80, min(380, size.height - 84, size.width * 0.38)) : max(80, min(340, size.width - 56, size.height - 360))
+                let detailWidth = wide ? min(400, size.width * 0.44) : min(520, size.width - 50)
+                let wideGap: CGFloat = min(44, max(24, size.width * 0.045))
+                let wideLeft = (size.width - (artSize + wideGap + detailWidth)) / 2
+                let artX = wide ? wideLeft + artSize / 2 : size.width / 2
+                let detailX = wide ? wideLeft + artSize + wideGap + detailWidth / 2 : size.width / 2
+                let wideCenterY = size.height / 2 + 10
+                let extrasY = wide ? min(size.height - 34, wideCenterY + 72) : size.height - 52
+                let progressY = wide ? extrasY - 66 : extrasY - 72
+                let titleY = wide ? progressY - 74 : progressY - 82
+                let artY = wide ? wideCenterY : max(32 + artSize / 2, titleY - 122 - artSize / 2)
                 let curtainWidth = max(1, min(76, artX - artSize / 2, size.width - artX - artSize / 2))
                 let coverPageWidth = artSize + curtainWidth
                 let curtainStrength = min(1, max(0, (p - 0.85) / 0.15))
-                let miniCenterY = miniFrame.maxY - 90
-                let miniArtX = miniFrame.minX + 10 + 12 + 22
-                let miniPlayWidth = min(112, miniFrame.width * 0.32)
-                let miniPlayRight = miniFrame.maxX - 8
+                let miniHeight: CGFloat = 60
+                let rawMiniWidth = localMini.width > 40 ? localMini.width - 20 : size.width - 20
+                let miniWidth = min(max(0, size.width - 20), max(0, rawMiniWidth))
+                let minCenterX = miniWidth / 2 + 10
+                let maxCenterX = max(minCenterX, size.width - miniWidth / 2 - 10)
+                let miniCenterX = min(maxCenterX, max(minCenterX, localMini.midX))
+                let rawMiniCenterY = localMini.maxY - miniHeight / 2 - 8
+                let miniCenterY = min(size.height - miniHeight / 2 - 8, max(miniHeight / 2 + 8, rawMiniCenterY))
+                let miniLeft = miniCenterX - miniWidth / 2
+                let miniRight = miniCenterX + miniWidth / 2
+                let miniArtX = miniLeft + 12 + 22
+                let miniPlayWidth = min(112, max(60, miniWidth * 0.28))
+                let miniPlayRight = miniRight - 4
                 let miniPlayX = miniPlayRight - miniPlayWidth / 2
                 let miniTextX = miniArtX + 22 + 10
                 let miniTextWidth = max(40, miniPlayRight - miniPlayWidth - 8 - miniTextX)
@@ -87,14 +106,14 @@ struct PlayerTransition: View {
                     if p < 0.01, miniOffset != 0,
                        let neighbor = player.swipeNeighbor(forward: miniOffset < 0) {
                         MiniNeighborCard(track: neighbor, library: library, player: player)
-                            .frame(width: max(0, miniFrame.width - 20), height: 60)
-                            .position(x: miniFrame.midX + miniOffset + (miniOffset < 0 ? size.width : -size.width), y: miniCenterY)
+                            .frame(width: miniWidth, height: miniHeight)
+                            .position(x: miniCenterX + miniOffset + (miniOffset < 0 ? size.width : -size.width), y: miniCenterY)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
                     RoundedRectangle(cornerRadius: mix(18, 30, p), style: .continuous)
                         .fill(.regularMaterial)
-                        .frame(width: max(0, miniFrame.width - 20), height: 60)
+                        .frame(width: miniWidth, height: miniHeight)
                         .opacity(1 - p)
                         .contentShape(Rectangle())
                         .gesture(dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) })
@@ -103,7 +122,7 @@ struct PlayerTransition: View {
                         .accessibilityAddTraits(.isButton)
                         .accessibilityHidden(p > 0.5)
                         .allowsHitTesting(p < 0.5)
-                        .position(x: miniFrame.midX + miniOffset * (1 - p), y: miniCenterY)
+                        .position(x: miniCenterX + miniOffset * (1 - p), y: miniCenterY)
 
                     ZStack {
                         if p > 0.85 {
@@ -202,7 +221,28 @@ struct PlayerTransition: View {
                             Button {
                                 switch player.repeatMode { case .off: player.repeatMode = .all; case .all: player.repeatMode = .one; case .one: player.repeatMode = .off }
                             } label: { Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").foregroundColor(player.repeatMode == .off ? .secondary : nowPlayingAccent).frame(width: 44, height: 44) }.accessibilityLabel("Повтор")
-                            Menu { TrackActions(track: track, library: library, player: player, queue: player.queue) } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("Действия с треком")
+                            Menu {
+                                TrackActions(track: track, library: library, player: player, queue: player.queue)
+                                Divider()
+                                Menu {
+                                    ForEach([0.0, 2, 4, 6, 8, 12], id: \.self) { seconds in
+                                        Button {
+                                            player.crossfadeSeconds = seconds
+                                        } label: {
+                                            if Int(player.crossfadeSeconds) == Int(seconds) {
+                                                Label(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с", systemImage: "checkmark")
+                                            } else {
+                                                Text(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с")
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label(
+                                        player.crossfadeSeconds == 0 ? "Переход: бесшовно" : "Кроссфейд: \(Int(player.crossfadeSeconds)) с",
+                                        systemImage: "waveform.path"
+                                    )
+                                }
+                            } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("Действия с треком")
                             if player.isOffline(track) { Image(systemName: "arrow.down.circle.fill").foregroundColor(nowPlayingAccent).accessibilityLabel("Сохранено на устройстве") }
                         }.font(.title3).position(x: detailX, y: extrasY)
                         Image(systemName: "chevron.down").font(.headline)
@@ -213,7 +253,7 @@ struct PlayerTransition: View {
                             .accessibilityLabel("Свернуть плеер")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { setExpanded(false, tapped: true) }
-                            .position(x: size.width / 2, y: 8)
+                            .position(x: size.width / 2, y: wide ? 14 : 8)
                     }
                     .opacity(max(0, (p - 0.65) / 0.35))
                     .allowsHitTesting(p > 0.95)

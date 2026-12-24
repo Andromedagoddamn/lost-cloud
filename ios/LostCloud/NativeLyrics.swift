@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum LyricsProvider: String, CaseIterable, Identifiable {
     case bini = "BiniLyrics", better = "BetterLyrics", portato = "BetterLyrics Portato"
@@ -6,16 +7,10 @@ enum LyricsProvider: String, CaseIterable, Identifiable {
     case captions = "YouTube captions", youtube = "YouTube Music"
     case mega = "Megalobiz", kugou = "KuGou", lrc = "LRCLIB", genius = "Genius"
     var id: String { rawValue }
-}
 
-struct LyricLine {
-    var time: Double?
-    var text: String
-}
-
-struct LyricsDocument {
-    var lines: [LyricLine]
-    var synchronized: Bool { lines.contains { $0.time != nil } }
+    /// Fast, high-quality providers queried first before falling back to the full catalog.
+    static let primary: [LyricsProvider] = [.lrc, .better, .plus]
+    static let fallback: [LyricsProvider] = allCases.filter { !primary.contains($0) }
 }
 
 enum LyricsLookup {
@@ -49,9 +44,20 @@ enum LyricsLookup {
             return document(try await get(location).flatMap { String(data: $0, encoding: .utf8) })
         case .plus:
             let row = try await json("https://lyricsplus.binimum.org/v2/lyrics/get", ["title": title, "artist": artist, "duration": length, "source": "apple,lyricsplus"])
-            let lines = (row?["lyrics"] as? [Object] ?? []).compactMap { row -> LyricLine? in
-                guard let text = row["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                return LyricLine(time: (row["time"] as? Double).map { $0 / 1000 }, text: text)
+            let lines = (row?["lyrics"] as? [Object] ?? []).compactMap { entry -> LyricLine? in
+                guard let text = entry["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                let start = (entry["time"] as? Double).map { $0 / 1000 }
+                let durationSec = (entry["duration"] as? Double).map { $0 / 1000 }
+                let end = (start != nil && durationSec != nil && (durationSec ?? 0) > 0) ? (start! + durationSec!) : nil
+                let syllabus = (entry["syllabus"] as? [Object] ?? []).compactMap { item -> LyricWord? in
+                    guard let wordText = item["text"] as? String, !wordText.isEmpty,
+                          let ms = item["time"] as? Double else { return nil }
+                    let wStart = ms / 1000
+                    let wDur = (item["duration"] as? Double).map { $0 / 1000 }
+                    let wEnd = wDur.flatMap { $0 > 0 ? wStart + $0 : nil }
+                    return LyricWord(start: wStart, end: wEnd, text: wordText)
+                }
+                return LyricLine(time: start, end: end, text: text.trimmingCharacters(in: .whitespacesAndNewlines), words: syllabus)
             }
             return lines.isEmpty ? nil : LyricsDocument(lines: lines)
         case .simp:
@@ -91,7 +97,7 @@ enum LyricsLookup {
                 $0.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
                     .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             }
-            return document(decodeEntities(blocks.joined(separator: "\n")))
+            return document(decodeEntities(blocks.joined(separator: "\n\n")))
         case .captions, .youtube:
             return try await youTube(track: title, artist: artist, duration: duration, captions: source == .captions)
         }
@@ -114,7 +120,7 @@ enum LyricsLookup {
         if !query.isEmpty { parts.queryItems = query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } } }
         guard let url = parts.url else { throw Failure.unavailable }
         var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("LostCloud/1.5 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("LostCloud/2.1 (iOS)", forHTTPHeaderField: "User-Agent")
         if let post {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -171,7 +177,10 @@ enum LyricsLookup {
             let lines = (timed?["events"] as? [Object] ?? []).compactMap { event -> LyricLine? in
                 guard let ms = event["tStartMs"] as? Double else { return nil }
                 let text = (event["segs"] as? [Object] ?? []).compactMap { $0["utf8"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-                return text.isEmpty ? nil : LyricLine(time: ms / 1000, text: text)
+                let durMs = event["dDurationMs"] as? Double
+                let start = ms / 1000
+                let end = durMs.flatMap { $0 > 0 ? start + $0 / 1000 : nil }
+                return text.isEmpty ? nil : LyricLine(time: start, end: end, text: text)
             }
             return lines.isEmpty ? nil : LyricsDocument(lines: lines)
         }
@@ -184,43 +193,11 @@ enum LyricsLookup {
     }
 
     static func clock(_ value: String) -> Double? {
-        if value.hasSuffix("ms") { return Double(value.dropLast(2)).map { $0 / 1000 } }
-        if value.hasSuffix("s") { return Double(value.dropLast()) }
-        let parts = value.split(separator: ":")
-        guard (2...3).contains(parts.count), parts.allSatisfy({ Double($0)?.isFinite == true && Double($0)! >= 0 }) else { return nil }
-        return parts.reduce(0) { $0 * 60 + (Double($1) ?? 0) }
+        LyricsParser.clock(value)
     }
 
     static func document(_ raw: String?, fallback: String? = nil) -> LyricsDocument? {
-        if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if raw.contains("<tt") {
-                let reader = TimedLyricsXML()
-                let parser = XMLParser(data: Data(raw.utf8))
-                parser.delegate = reader
-                if parser.parse(), !reader.lines.isEmpty {
-                    return LyricsDocument(lines: reader.lines.sorted { ($0.time ?? 0) < ($1.time ?? 0) })
-                }
-                return document(fallback)
-            }
-            let stamp = try! NSRegularExpression(pattern: #"\[(\d{1,3}:\d{2}(?:\.\d+)?)\]"#)
-            let offset = captures(#"(?i)\[offset:([+-]?\d+)\]"#, raw).first.flatMap(Double.init).map { $0 / 1000 } ?? 0
-            let timed = raw.components(separatedBy: .newlines).flatMap { row -> [LyricLine] in
-                let range = NSRange(row.startIndex..., in: row)
-                let text = stamp.stringByReplacingMatches(in: row, range: range, withTemplate: "")
-                    .replacingOccurrences(of: #"<\d+:\d+(?:\.\d+)?>"#, with: "", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespaces)
-                guard !text.isEmpty else { return [] }
-                return stamp.matches(in: row, range: range).compactMap { match in
-                    guard let range = Range(match.range(at: 1), in: row), let time = clock(String(row[range])) else { return nil }
-                    return LyricLine(time: max(0, time - offset), text: text)
-                }
-            }.sorted { ($0.time ?? 0) < ($1.time ?? 0) }
-            if !timed.isEmpty { return LyricsDocument(lines: timed) }
-            let plain = (fallback ?? raw).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty && $0.range(of: #"^\[[a-zA-Z]+:"#, options: .regularExpression) == nil }
-            return plain.isEmpty ? nil : LyricsDocument(lines: plain.map { LyricLine(time: nil, text: $0) })
-        }
-        return fallback.flatMap { document($0) }
+        LyricsParser.parse(raw, fallback: fallback)
     }
 
     private static func captures(_ pattern: String, _ input: String) -> [String] {
@@ -239,25 +216,73 @@ enum LyricsLookup {
     }
 }
 
-private final class TimedLyricsXML: NSObject, XMLParserDelegate {
-    var lines: [LyricLine] = []
-    private var current: LyricLine?
-
-    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-        if name == "p" { current = LyricLine(time: attributes["begin"].flatMap(LyricsLookup.clock), text: "") }
-        if name == "br" { current?.text += "\n" }
-    }
-    func parser(_ parser: XMLParser, foundCharacters string: String) { current?.text += string }
-    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-        guard name == "p", var line = current else { return }
-        line.text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !line.text.isEmpty { lines.append(line) }
-        current = nil
-    }
-}
-
 private enum LyricsResult {
     case found(LyricsDocument), missing, failed
+}
+
+/// Keeps recently fetched lyrics and preferred provider choices in memory and on disk
+/// so reopening lyrics (even after app restart or offline) is instantaneous.
+@MainActor
+private final class LyricsSessionCache {
+    static let shared = LyricsSessionCache()
+
+    struct Entry {
+        var results: [LyricsProvider: LyricsResult]
+        var selected: LyricsProvider?
+        var automatic: LyricsProvider?
+        var automaticRank: Int
+        var searchedPrimary: Bool
+        var searchedAll: Bool
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private let capacity = 24
+    private let disk: LyricsDiskStore
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        disk = LyricsDiskStore(directory: support.appendingPathComponent("LostCloudLyrics", isDirectory: true), maxEntries: 200)
+    }
+
+    func entry(for trackID: String) -> Entry? {
+        if let cached = entries[trackID] {
+            return cached
+        }
+        guard let saved = disk.load(for: trackID),
+              let provider = LyricsProvider(rawValue: saved.providerID) else { return nil }
+        let hydrated = Entry(
+            results: [provider: .found(saved.document)],
+            selected: provider,
+            automatic: provider,
+            automaticRank: saved.document.qualityRank,
+            searchedPrimary: true,
+            searchedAll: false
+        )
+        entries[trackID] = hydrated
+        order.append(trackID)
+        return hydrated
+    }
+
+    func store(_ entry: Entry, for trackID: String) {
+        entries[trackID] = entry
+        order.removeAll { $0 == trackID }
+        order.append(trackID)
+        while order.count > capacity {
+            let evicted = order.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+        if let active = entry.selected ?? entry.automatic,
+           case .found(let document) = entry.results[active] {
+            disk.save(CachedTrackLyrics(providerID: active.rawValue, document: document, savedAt: Date()), for: trackID)
+        }
+    }
+
+    func remove(for trackID: String) {
+        entries.removeValue(forKey: trackID)
+        order.removeAll { $0 == trackID }
+        disk.remove(for: trackID)
+    }
 }
 
 struct LyricsScreen: View {
@@ -265,216 +290,501 @@ struct LyricsScreen: View {
     @ObservedObject var player: PlayerStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State var choosingProvider: Bool
     @State private var results: [LyricsProvider: LyricsResult] = [:]
     @State private var selected: LyricsProvider?
-    @State private var follow = true
-    @State private var retry = 0
-
     @State private var automaticProvider: LyricsProvider?
-    @State private var automaticIsSynchronized = false
+    @State private var automaticRank = 0
+    @State private var searchedPrimary = false
+    @State private var searchedAll = false
+    @State private var isLoading = false
+    @State private var follow = true
+    @State private var refreshNonce = 0
+    @State private var forceRefreshPending = false
+    @State private var dismissDragOffset: CGFloat = 0
 
     private var activeProvider: LyricsProvider? { selected ?? automaticProvider }
 
-    var body: some View {
-        Group {
-            if choosingProvider {
-                providerPicker
-            } else {
-                reader
-            }
-        }
-        .preferredColorScheme(.dark)
-        .task(id: "\(player.current?.id ?? "")-\(retry)") { await loadLyrics() }
+    private var activeDocument: LyricsDocument? {
+        guard let source = activeProvider, case .found(let document) = results[source] else { return nil }
+        return document
     }
 
-    private var reader: some View {
-        VStack(spacing: 0) {
+    private var isSearching: Bool {
+        isLoading && activeDocument == nil
+    }
+
+    var body: some View {
+        ZStack {
             if let track = player.current {
-                header(track)
-                if let source = activeProvider, case .found(let document) = results[source] {
-                    lyricBody(document)
-                        .id("\(track.id)-\(source.id)")
-                    footer(source, synced: document.synchronized)
-                } else {
-                    Spacer()
-                    if results.count < LyricsProvider.allCases.count {
-                        ProgressView("Ищем текст песни…").tint(.white)
-                    } else {
-                        Label(results.values.contains(where: {
-                            if case .failed = $0 { return true }; return false
-                        }) ? "Текст недоступен" : "Текст не найден", systemImage: "text.magnifyingglass")
-                        Button("Повторить поиск") { retry += 1 }.padding(.top, 14)
+                LyricsBackdrop(track: track, library: library, player: player, isPlaying: player.isPlaying)
+                    .ignoresSafeArea()
+            } else {
+                Color(white: 0.06).ignoresSafeArea()
+            }
+
+            VStack(spacing: 0) {
+                if let track = player.current {
+                    header(track)
+
+                    ZStack(alignment: .bottom) {
+                        Group {
+                            if let source = activeProvider, let document = activeDocument {
+                                LyricsStageView(
+                                    document: document,
+                                    source: source,
+                                    player: player,
+                                    follow: $follow
+                                )
+                                .id("\(track.id)-\(source.id)")
+                                .transition(.opacity)
+                            } else if isSearching {
+                                LyricsLoadingSkeleton()
+                                    .transition(.opacity)
+                            } else {
+                                emptyState
+                                    .transition(.opacity)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: activeProvider)
+
+                        if let document = activeDocument, document.synchronized, !follow {
+                            returnToCurrentPill
+                                .padding(.bottom, 12)
+                                .transition(
+                                    reduceMotion
+                                        ? .opacity
+                                        : .opacity.combined(with: .move(edge: .bottom))
+                                )
+                        }
                     }
-                    Spacer()
+                    .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: follow)
+
+                    bottomDock(track: track)
                 }
             }
+            .offset(y: dismissDragOffset)
         }
         .foregroundStyle(.white)
-        .tint(Color(red: 1, green: 0.60, blue: 0.39))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            LinearGradient(colors: [Color(red: 0.24, green: 0.11, blue: 0.10), Color(red: 0.10, green: 0.09, blue: 0.16), Color(white: 0.045)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .ignoresSafeArea()
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $choosingProvider) {
+            providerPicker
+                .preferredColorScheme(.dark)
+        }
+        .task(id: "\(player.current?.id ?? "")-\(refreshNonce)") {
+            let force = forceRefreshPending
+            forceRefreshPending = false
+            await loadLyrics(forceRefresh: force)
+        }
+        .task(id: choosingProvider) {
+            if choosingProvider, !searchedAll, let track = player.current {
+                await fetchRemainingProviders(for: track)
+            }
         }
     }
 
-    private func loadLyrics() async {
-        results = [:]
-        selected = nil
-        automaticProvider = nil
-        automaticIsSynchronized = false
-        follow = true
-        guard let track = player.current else { return }
-        await withTaskGroup(of: (LyricsProvider, LyricsResult).self) { group in
-            for provider in LyricsProvider.allCases {
-                group.addTask {
-                    do {
-                        let document = try await LyricsLookup.fetch(provider, track: track)
-                        return (provider, document.map(LyricsResult.found) ?? .missing)
-                    } catch { return (provider, .failed) }
-                }
-            }
-            for await (provider, result) in group {
-                guard !Task.isCancelled, player.current?.id == track.id else { break }
-                results[provider] = result
-                if case .found(let document) = result,
-                   automaticProvider == nil || (!automaticIsSynchronized && document.synchronized) {
-                    automaticProvider = provider
-                    automaticIsSynchronized = document.synchronized
-                }
-            }
-        }
-    }
+    // MARK: - Header
 
     private func header(_ track: Track) -> some View {
-        HStack(spacing: 12) {
-            TrackArtwork(track: track, library: library, player: player, size: 52, corner: 10)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(track.title).font(.headline).lineLimit(1)
-                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Button { player.toggle() } label: {
-                PlayPauseGlyph(playing: player.isPlaying).frame(width: 20, height: 20)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.down").frame(width: 44, height: 44)
-                    .background(.white.opacity(0.10), in: Circle())
-            }
-            .accessibilityLabel("Закрыть текст")
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 22)
-        .padding(.vertical, 12)
-    }
-
-    private func lyricBody(_ document: LyricsDocument) -> some View {
-        TimelineView(.periodic(from: .now, by: 0.20)) { _ in
-            let position = player.displayPosition
-            let active = document.synchronized ? document.lines.lastIndex { ($0.time ?? .infinity) <= position } : nil
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(document.lines.indices, id: \.self) { index in
-                            let line = document.lines[index]
-                            if let time = line.time {
-                                Button {
-                                    follow = true
-                                    player.seek(time)
-                                    proxy.scrollTo(index, anchor: .center)
-                                } label: {
-                                    lyricText(line.text, active: index == active, dimmed: active != nil && index != active)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                lyricText(line.text, active: false, dimmed: false)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: 680, alignment: .leading)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 30)
-                    .frame(maxWidth: .infinity)
-                }
-                .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
-                    if document.synchronized { follow = false }
-                })
-                .onAppear { if follow, let active { proxy.scrollTo(active, anchor: .center) } }
-                .onChange(of: active) { index in
-                    guard follow, let index else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) { proxy.scrollTo(index, anchor: .center) }
-                }
-                .onChange(of: follow) { enabled in
-                    if enabled, let active { proxy.scrollTo(active, anchor: .center) }
-                }
-            }
-        }
-    }
-
-    private func lyricText(_ text: String, active: Bool, dimmed: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        VStack(spacing: 10) {
             Capsule()
-                .fill(active ? Color.orange : .clear)
-                .frame(width: 3, height: 26)
-                .padding(.top, 6)
+                .fill(Color.white.opacity(0.28))
+                .frame(width: 36, height: 4)
+                .padding(.top, 8)
                 .accessibilityHidden(true)
-            Text(text)
-                .font(.system(.title2, design: .rounded).weight(.bold))
-                .foregroundStyle(.white.opacity(dimmed ? 0.52 : 1))
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 12) {
+                TrackArtwork(track: track, library: library, player: player, size: 46, corner: 9)
+                    .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.12), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Закрыть текст")
+            }
+            .padding(.horizontal, 22)
+            .padding(.bottom, 6)
         }
         .contentShape(Rectangle())
+        .gesture(headerDismissGesture)
     }
 
-    private func footer(_ source: LyricsProvider, synced: Bool) -> some View {
-        HStack {
-            Button { choosingProvider = true } label: {
-                Label(source.rawValue, systemImage: "text.bubble")
+    private var headerDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard value.translation.height > 0 else {
+                    dismissDragOffset = 0
+                    return
+                }
+                dismissDragOffset = value.translation.height * 0.65
             }
-            Spacer()
-            if synced && !follow {
-                Button("К текущей строке") { follow = true }
-            } else {
-                Text(synced ? "С таймкодами" : "Без таймкодов").foregroundStyle(.secondary)
+            .onEnded { value in
+                let shouldDismiss = value.translation.height > 90 || value.predictedEndTranslation.height > 180
+                if shouldDismiss {
+                    dismiss()
+                } else {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85)) {
+                        dismissDragOffset = 0
+                    }
+                }
+            }
+    }
+
+    // MARK: - Return Pill & Empty State
+
+    private var returnToCurrentPill: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            follow = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "scope")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("К текущей строке")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.white.opacity(0.95))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+        }
+        .buttonStyle(LyricPressScaleStyle())
+    }
+
+    private var emptyState: some View {
+        let hadNetworkError = results.values.contains {
+            if case .failed = $0 { return true }
+            return false
+        }
+        return VStack(spacing: 14) {
+            Image(systemName: hadNetworkError ? "wifi.exclamationmark" : "quote.bubble")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(.white.opacity(0.42))
+
+            VStack(spacing: 5) {
+                Text(hadNetworkError ? "Не удалось загрузить текст" : "Текст не найден")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.90))
+                Text(hadNetworkError ? "Проверьте подключение и попробуйте ещё раз" : "Ни один из источников не вернул текст для этого трека")
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.52))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 280)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    forceRefreshPending = true
+                    refreshNonce += 1
+                } label: {
+                    Text("Повторить")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .background(Color.white.opacity(0.16), in: Capsule())
+                }
+                .buttonStyle(LyricPressScaleStyle())
+
+                Button {
+                    choosingProvider = true
+                } label: {
+                    Text("Источники")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(LyricPressScaleStyle())
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 32)
+    }
+
+    // MARK: - Bottom Dock
+
+    private func bottomDock(track: Track) -> some View {
+        VStack(spacing: 10) {
+            LyricsScrubber(
+                player: player,
+                sourceLabel: sourceCaption,
+                onTapSource: { choosingProvider = true }
+            )
+            .id(track.id)
+
+            HStack(spacing: 40) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.previous()
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(LyricPressScaleStyle())
+                .accessibilityLabel("Предыдущий трек")
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.toggle()
+                } label: {
+                    PlayPauseGlyph(playing: player.isPlaying)
+                        .frame(width: 24, height: 24)
+                        .frame(width: 54, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(LyricPressScaleStyle())
+                .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(LyricPressScaleStyle())
+                .accessibilityLabel("Следующий трек")
             }
         }
-        .font(.footnote.weight(.medium))
-        .padding(.horizontal, 24)
-        .padding(.vertical, 16)
+        .frame(maxWidth: 520)
+        .padding(.horizontal, 26)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
     }
 
+    private var sourceCaption: String {
+        if let source = activeProvider {
+            return source.rawValue
+        }
+        return isSearching ? "Поиск…" : "Источники"
+    }
+
+    // MARK: - Provider Picker Sheet
+
     private var providerPicker: some View {
-        NavigationView {
+        let foundProviders = LyricsProvider.allCases
+            .filter { hasLyrics($0) }
+            .sorted { qualityRank(of: $0) > qualityRank(of: $1) }
+        let otherProviders = LyricsProvider.allCases.filter { !hasLyrics($0) }
+
+        return NavigationView {
             List {
-                ForEach(LyricsProvider.allCases) { provider in
-                    Button {
-                        selected = provider
-                        follow = true
-                        choosingProvider = false
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(provider.rawValue).foregroundStyle(.primary)
-                                Text(status(provider)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if results[provider] == nil { ProgressView() }
-                            else if activeProvider == provider { Image(systemName: "checkmark") }
+                if !foundProviders.isEmpty {
+                    Section(header: Text("Доступно")) {
+                        ForEach(foundProviders) { provider in
+                            providerRow(provider)
                         }
                     }
-                    .disabled(!hasLyrics(provider))
+                }
+                if !otherProviders.isEmpty {
+                    Section(header: Text(foundProviders.isEmpty ? "Источники" : "Остальные")) {
+                        ForEach(otherProviders) { provider in
+                            providerRow(provider)
+                        }
+                    }
                 }
             }
             .navigationTitle("Источники текста")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Готово") { choosingProvider = false } }
-                ToolbarItem(placement: .primaryAction) { Button("Обновить") { retry += 1 } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Готово") { choosingProvider = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Обновить") {
+                        forceRefreshPending = true
+                        refreshNonce += 1
+                    }
+                }
             }
-        }.navigationViewStyle(.stack)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func providerRow(_ provider: LyricsProvider) -> some View {
+        let available = hasLyrics(provider)
+        let isActive = activeProvider == provider
+        return Button {
+            selected = provider
+            follow = true
+            persistCache()
+            choosingProvider = false
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(provider.rawValue)
+                        .font(.system(size: 16, weight: isActive ? .semibold : .regular))
+                        .foregroundColor(available ? .primary : .secondary)
+                    Text(status(provider))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if results[provider] == nil && isLoading {
+                    ProgressView()
+                } else if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .disabled(!available)
+    }
+
+    // MARK: - Staged Loading & Persistent Cache
+
+    private func loadLyrics(forceRefresh: Bool) async {
+        guard let track = player.current else { return }
+        follow = true
+
+        if forceRefresh {
+            LyricsSessionCache.shared.remove(for: track.id)
+            results = [:]
+            selected = nil
+            automaticProvider = nil
+            automaticRank = 0
+            searchedPrimary = false
+            searchedAll = false
+        } else if let cached = LyricsSessionCache.shared.entry(for: track.id) {
+            results = cached.results
+            selected = cached.selected
+            automaticProvider = cached.automatic
+            automaticRank = cached.automaticRank
+            searchedPrimary = cached.searchedPrimary
+            searchedAll = cached.searchedAll
+            if activeDocument != nil && !choosingProvider { return }
+            if searchedAll { return }
+        } else {
+            results = [:]
+            selected = nil
+            automaticProvider = nil
+            automaticRank = 0
+            searchedPrimary = false
+            searchedAll = false
+        }
+
+        isLoading = true
+        defer { isLoading = false }
+
+        // Stage 1: Query only the top 3 fast/high-quality providers first.
+        if !searchedPrimary {
+            let tier1 = LyricsProvider.primary.filter { results[$0] == nil }
+            await queryProviders(tier1, for: track)
+            guard !Task.isCancelled, player.current?.id == track.id else { return }
+            searchedPrimary = true
+            persistCache()
+        }
+
+        // Stop early if Stage 1 already found synchronized lyrics (saves 9 HTTP requests),
+        // unless the user explicitly opened the source picker to compare all sources.
+        let hasSynced = activeDocument?.synchronized == true
+        if hasSynced && !choosingProvider {
+            return
+        }
+
+        // Stage 2: Fallback to the remaining providers if no synced lyrics were found yet.
+        let remaining = LyricsProvider.allCases.filter { results[$0] == nil }
+        if !remaining.isEmpty {
+            await queryProviders(remaining, for: track)
+            guard !Task.isCancelled, player.current?.id == track.id else { return }
+        }
+        searchedAll = true
+        persistCache()
+    }
+
+    private func fetchRemainingProviders(for track: Track) async {
+        let remaining = LyricsProvider.allCases.filter { results[$0] == nil }
+        guard !remaining.isEmpty else {
+            searchedAll = true
+            persistCache()
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        await queryProviders(remaining, for: track)
+        guard !Task.isCancelled, player.current?.id == track.id else { return }
+        searchedPrimary = true
+        searchedAll = true
+        persistCache()
+    }
+
+    private func queryProviders(_ providers: [LyricsProvider], for track: Track) async {
+        guard !providers.isEmpty else { return }
+        await withTaskGroup(of: (LyricsProvider, LyricsResult).self) { group in
+            for provider in providers {
+                group.addTask {
+                    do {
+                        let document = try await LyricsLookup.fetch(provider, track: track)
+                        return (provider, document.map(LyricsResult.found) ?? .missing)
+                    } catch {
+                        return (provider, .failed)
+                    }
+                }
+            }
+            for await (provider, result) in group {
+                guard !Task.isCancelled, player.current?.id == track.id else { break }
+                results[provider] = result
+                if case .found(let document) = result {
+                    let rank = document.qualityRank
+                    if automaticProvider == nil || rank > automaticRank {
+                        automaticProvider = provider
+                        automaticRank = rank
+                    }
+                }
+                persistCache()
+            }
+        }
+    }
+
+    private func persistCache() {
+        guard let trackID = player.current?.id else { return }
+        LyricsSessionCache.shared.store(
+            .init(
+                results: results,
+                selected: selected,
+                automatic: automaticProvider,
+                automaticRank: automaticRank,
+                searchedPrimary: searchedPrimary,
+                searchedAll: searchedAll
+            ),
+            for: trackID
+        )
     }
 
     private func hasLyrics(_ provider: LyricsProvider) -> Bool {
@@ -482,14 +792,590 @@ struct LyricsScreen: View {
         return false
     }
 
+    private func qualityRank(of provider: LyricsProvider) -> Int {
+        if case .found(let document) = results[provider] { return document.qualityRank }
+        return 0
+    }
+
     private func status(_ provider: LyricsProvider) -> String {
         switch results[provider] {
-        case .found(let result):
-            return (activeProvider == provider ? "Выбран · " : "") + (result.synchronized ? "С таймкодами" : "Без таймкодов")
+        case .found(let document):
+            let kind: String
+            if document.hasWordTimings {
+                kind = "По словам"
+            } else if document.synchronized {
+                kind = "С таймкодами"
+            } else {
+                kind = "Обычный текст"
+            }
+            return activeProvider == provider ? "Выбран · \(kind)" : kind
         case .missing: return "Текст не найден"
         case .failed: return "Источник недоступен"
-        case nil: return "Идёт поиск"
+        case nil: return isLoading ? "Идёт поиск…" : "Не проверялся"
         }
+    }
+}
+
+// MARK: - Ambient Artwork Backdrop
+
+private struct LyricsBackdrop: View {
+    let track: Track
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    let isPlaying: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loadedImage: UIImage?
+    @State private var loadedTrackID: String?
+    @State private var drift = false
+
+    private var artworkImage: UIImage? {
+        if loadedTrackID == track.id, let loadedImage { return loadedImage }
+        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+        return ArtworkLoader.cachedImage(local: urls.local, remote: urls.remote, pixels: 192)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = max(geo.size.width, geo.size.height)
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.14, green: 0.09, blue: 0.12),
+                        Color(red: 0.08, green: 0.08, blue: 0.13),
+                        Color(white: 0.04)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                if let image = artworkImage {
+                    ZStack {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: side * 1.35, height: side * 1.35)
+                            .id(track.id)
+                            .transition(.opacity)
+
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: side * 1.15, height: side * 1.15)
+                            .rotationEffect(.degrees(-150))
+                            .opacity(0.45)
+                            .blendMode(.plusLighter)
+                            .id("layer2-\(track.id)")
+                            .transition(.opacity)
+                    }
+                    .scaleEffect(drift ? 1.12 : 1.02)
+                    .rotationEffect(.degrees(drift ? 9 : -5))
+                    .offset(x: drift ? 22 : -18, y: drift ? -24 : 18)
+                    .saturation(1.45)
+                    .contrast(1.06)
+                    .blur(radius: 66)
+                    .drawingGroup(opaque: false)
+                }
+
+                // Scrim guarantees effortless legibility even on pure-white album artwork.
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.44), location: 0.0),
+                        .init(color: Color.black.opacity(0.52), location: 0.45),
+                        .init(color: Color.black.opacity(0.70), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                RadialGradient(
+                    colors: [Color.clear, Color.black.opacity(0.32)],
+                    center: .center,
+                    startRadius: side * 0.18,
+                    endRadius: side * 0.78
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: track.id)
+        .onAppear { updateDrift() }
+        .onChange(of: isPlaying) { _ in updateDrift() }
+        .task(id: track.id) {
+            let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+            if let cached = ArtworkLoader.cachedImage(local: urls.local, remote: urls.remote, pixels: 192) {
+                loadedImage = cached
+                loadedTrackID = track.id
+                return
+            }
+            if let image = await ArtworkLoader.image(local: urls.local, remote: urls.remote, pixels: 192),
+               !Task.isCancelled {
+                loadedImage = image
+                loadedTrackID = track.id
+            }
+        }
+    }
+
+    private func updateDrift() {
+        guard !reduceMotion else {
+            drift = false
+            return
+        }
+        if isPlaying {
+            withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) {
+                drift = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 1.2)) {
+                drift = false
+            }
+        }
+    }
+}
+
+// MARK: - Editorial Lyrics Stage
+
+private struct LyricsStageView: View {
+    let document: LyricsDocument
+    let source: LyricsProvider
+    @ObservedObject var player: PlayerStore
+    @ObservedObject private var clock: PlaybackClock
+    @Binding var follow: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(document: LyricsDocument, source: LyricsProvider, player: PlayerStore, follow: Binding<Bool>) {
+        self.document = document
+        self.source = source
+        self.player = player
+        self.clock = player.clock
+        self._follow = follow
+    }
+
+    var body: some View {
+        let interval = document.hasWordTimings ? 0.05 : 0.08
+        let shouldTick = document.synchronized && player.isPlaying
+
+        TimelineView(.periodic(from: .now, by: shouldTick ? interval : 3600)) { _ in
+            let position = player.displayPosition
+            let active = document.activeIndex(at: position)
+            let interlude = document.interlude(at: position)
+            let isInMidInterlude = interlude != nil && interlude?.beforeIndex != document.lines.firstIndex(where: { $0.time != nil })
+            let focusedIndex = isInMidInterlude ? nil : active
+            let scrollTarget: String? = {
+                if let interlude { return "interlude-\(interlude.beforeIndex)" }
+                if let active { return "line-\(active)" }
+                return nil
+            }()
+
+            GeometryReader { geo in
+                let topInset = max(24, geo.size.height * 0.14)
+                let bottomInset = max(140, geo.size.height * 0.48)
+                let isRegularWidth = geo.size.width > 640
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: document.synchronized ? 20 : 14) {
+                            ForEach(document.lines.indices, id: \.self) { index in
+                                let line = document.lines[index]
+
+                                if let interlude, interlude.beforeIndex == index {
+                                    InterludeDotsView(progress: interlude.progress)
+                                        .id("interlude-\(index)")
+                                        .padding(.top, index == 0 ? 4 : 10)
+                                        .padding(.bottom, 6)
+                                        .transition(.opacity)
+                                }
+
+                                let row = LyricRowView(
+                                    line: line,
+                                    index: index,
+                                    focusedIndex: focusedIndex,
+                                    activeIndex: active,
+                                    position: position,
+                                    synchronized: document.synchronized,
+                                    following: follow,
+                                    isRegularWidth: isRegularWidth,
+                                    reduceMotion: reduceMotion
+                                )
+
+                                Group {
+                                    if let time = line.time {
+                                        Button {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            follow = true
+                                            player.seek(time)
+                                            scrollTo("line-\(index)", with: proxy, animated: !reduceMotion)
+                                        } label: {
+                                            row
+                                        }
+                                        .buttonStyle(LyricLineTapStyle())
+                                    } else {
+                                        row
+                                    }
+                                }
+                                .id("line-\(index)")
+                                .padding(.top, line.startsStanza && index > 0 ? (document.synchronized ? 12 : 16) : 0)
+                            }
+
+                            Text("Источник: \(source.rawValue)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.30))
+                                .padding(.top, 28)
+                        }
+                        .frame(maxWidth: 640, alignment: .leading)
+                        .padding(.horizontal, isRegularWidth ? 44 : 28)
+                        .padding(.top, topInset)
+                        .padding(.bottom, bottomInset)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .modifier(HideScrollIndicatorsModifier())
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 10).onChanged { _ in
+                            if document.synchronized && follow {
+                                follow = false
+                            }
+                        }
+                    )
+                    .onAppear {
+                        if follow, let target = scrollTarget {
+                            scrollTo(target, with: proxy, animated: false)
+                        }
+                    }
+                    .onChange(of: scrollTarget) { target in
+                        guard follow, let target else { return }
+                        scrollTo(target, with: proxy, animated: !reduceMotion)
+                    }
+                    .onChange(of: follow) { enabled in
+                        guard enabled, let target = scrollTarget else { return }
+                        scrollTo(target, with: proxy, animated: !reduceMotion)
+                    }
+                }
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .white, location: 0.07),
+                            .init(color: .white, location: 0.87),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
+        }
+    }
+
+    private func scrollTo(_ id: String, with proxy: ScrollViewProxy, animated: Bool) {
+        let anchor = UnitPoint(x: 0.5, y: 0.30)
+        if animated {
+            withAnimation(.spring(response: 0.56, dampingFraction: 0.88)) {
+                proxy.scrollTo(id, anchor: anchor)
+            }
+        } else {
+            proxy.scrollTo(id, anchor: anchor)
+        }
+    }
+}
+
+private struct LyricRowView: View {
+    let line: LyricLine
+    let index: Int
+    let focusedIndex: Int?
+    let activeIndex: Int?
+    let position: Double
+    let synchronized: Bool
+    let following: Bool
+    let isRegularWidth: Bool
+    let reduceMotion: Bool
+
+    private var isFocused: Bool {
+        synchronized && focusedIndex == index
+    }
+
+    private var distanceFromReference: Int {
+        guard let ref = focusedIndex ?? activeIndex else { return index }
+        return index - ref
+    }
+
+    private var textOpacity: Double {
+        if !synchronized { return 0.90 }
+        if isFocused { return 1.0 }
+        if !following { return 0.78 }
+        let dist = distanceFromReference
+        if dist < 0 {
+            return dist == -1 ? 0.30 : 0.24
+        }
+        switch dist {
+        case 1: return 0.44
+        case 2: return 0.34
+        default: return 0.26
+        }
+    }
+
+    private var textScale: CGFloat {
+        guard synchronized else { return 1.0 }
+        if isFocused { return 1.0 }
+        return following ? 0.945 : 0.97
+    }
+
+    private var blurRadius: CGFloat {
+        guard synchronized, following, !reduceMotion, !isFocused else { return 0 }
+        let dist = abs(distanceFromReference)
+        switch dist {
+        case 0: return 0
+        case 1: return distanceFromReference > 0 ? 0.45 : 1.0
+        case 2: return 1.35
+        default: return 1.9
+        }
+    }
+
+    var body: some View {
+        Group {
+            if line.isSectionHeader {
+                Text(line.text.uppercased())
+                    .font(.system(size: 12, weight: .semibold))
+                    .tracking(1.35)
+                    .foregroundColor(.white.opacity(0.45))
+                    .padding(.top, 4)
+                    .padding(.bottom, -4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if isFocused, !line.words.isEmpty {
+                wordTimedText
+                    .font(.system(size: isRegularWidth ? 32 : 26, weight: .bold))
+                    .lineSpacing(4)
+                    .shadow(color: .white.opacity(0.22), radius: 10, y: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(line.text)
+                    .font(.system(
+                        size: synchronized ? (isRegularWidth ? 32 : 26) : (isRegularWidth ? 24 : 21),
+                        weight: synchronized ? .bold : .semibold
+                    ))
+                    .tracking(synchronized ? -0.35 : -0.15)
+                    .lineSpacing(synchronized ? 4 : 5)
+                    .foregroundColor(.white.opacity(textOpacity))
+                    .shadow(color: isFocused ? .white.opacity(0.24) : .clear, radius: 12, y: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .scaleEffect(textScale, anchor: .leading)
+        .blur(radius: blurRadius)
+        .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.86), value: isFocused)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: following)
+        .contentShape(Rectangle())
+    }
+
+    private var wordTimedText: Text {
+        let now = position + 0.08
+        return line.words.enumerated().reduce(Text("")) { partial, pair in
+            let (idx, word) = pair
+            let nextStart = idx + 1 < line.words.count ? line.words[idx + 1].start : nil
+            let end = word.end ?? nextStart ?? (word.start + 0.35)
+            let span = max(0.12, end - word.start)
+            let progress = min(1, max(0, (now - word.start) / span))
+            let opacity = 0.40 + 0.60 * progress
+            return partial + Text(word.text).tracking(-0.35).foregroundColor(.white.opacity(opacity))
+        }
+    }
+}
+
+// MARK: - Instrumental Interlude Indicator
+
+private struct InterludeDotsView: View {
+    let progress: Double
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ForEach(0..<3, id: \.self) { index in
+                let sliceStart = Double(index) / 3.0
+                let local = min(1, max(0, (progress - sliceStart) * 3.0))
+                let activeOpacity = 0.24 + 0.72 * local
+                let scale = 0.84 + 0.24 * sin(local * .pi * 0.5)
+                Circle()
+                    .fill(Color.white.opacity(activeOpacity))
+                    .frame(width: 9, height: 9)
+                    .scaleEffect(scale)
+                    .shadow(color: .white.opacity(0.28 * local), radius: 6)
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityLabel("Инструментальный проигрыш")
+    }
+}
+
+// MARK: - Loading Skeleton
+
+private struct LyricsLoadingSkeleton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    private let widths: [CGFloat] = [0.76, 0.52, 0.86, 0.64, 0.78, 0.44]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(widths.indices, id: \.self) { index in
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(pulse ? 0.17 : 0.08))
+                        .frame(width: geo.size.width * widths[index], height: 22)
+                }
+                .frame(height: 22)
+            }
+
+            Text("Ищем текст песни…")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.45))
+                .padding(.top, 8)
+        }
+        .frame(maxWidth: 520, alignment: .leading)
+        .padding(.horizontal, 28)
+        .padding(.top, 44)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
+// MARK: - Slim Interactive Scrubber
+
+private struct LyricsScrubber: View {
+    @ObservedObject var player: PlayerStore
+    @ObservedObject private var clock: PlaybackClock
+    let sourceLabel: String
+    let onTapSource: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dragging = false
+    @State private var dragProgress: Double = 0
+
+    init(player: PlayerStore, sourceLabel: String, onTapSource: @escaping () -> Void) {
+        self.player = player
+        self.clock = player.clock
+        self.sourceLabel = sourceLabel
+        self.onTapSource = onTapSource
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: !player.isPlaying && !dragging)) { _ in
+            let duration = player.duration.isFinite ? max(0, player.duration) : 0
+            let rawPosition = duration > 0
+                ? min(duration, max(0, dragging ? dragProgress * duration : player.displayPosition))
+                : 0
+            let fraction = duration > 0 ? min(1, max(0, rawPosition / duration)) : 0
+
+            VStack(spacing: 6) {
+                GeometryReader { geo in
+                    let width = max(1, geo.size.width)
+                    let barHeight: CGFloat = dragging ? 8 : 4.5
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(height: barHeight)
+                        Capsule()
+                            .fill(Color.white.opacity(dragging ? 0.98 : 0.86))
+                            .frame(width: max(barHeight, width * CGFloat(fraction)), height: barHeight)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard duration > 0 else { return }
+                                if !dragging {
+                                    dragging = true
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                }
+                                dragProgress = min(1, max(0, Double(value.location.x / width)))
+                            }
+                            .onEnded { value in
+                                guard duration > 0 else { dragging = false; return }
+                                let finalFraction = min(1, max(0, Double(value.location.x / width)))
+                                dragging = false
+                                player.seek(finalFraction * duration)
+                            }
+                    )
+                    .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82), value: dragging)
+                }
+                .frame(height: 24)
+                .accessibilityElement()
+                .accessibilityLabel("Позиция воспроизведения")
+                .accessibilityValue("\(timeString(rawPosition)) из \(timeString(duration))")
+                .accessibilityAdjustableAction { direction in
+                    guard duration > 0 else { return }
+                    let step = max(5, duration * 0.05)
+                    switch direction {
+                    case .increment: player.seek(min(duration, rawPosition + step))
+                    case .decrement: player.seek(max(0, rawPosition - step))
+                    @unknown default: break
+                    }
+                }
+
+                HStack {
+                    Text(timeString(rawPosition))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.54))
+
+                    Spacer(minLength: 8)
+
+                    Button(action: onTapSource) {
+                        HStack(spacing: 4) {
+                            Text(sourceLabel)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.56))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(LyricPressScaleStyle())
+                    .accessibilityLabel("Источник текста: \(sourceLabel)")
+
+                    Spacer(minLength: 8)
+
+                    Text("−" + timeString(max(0, duration - rawPosition)))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.54))
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Helpers & Button Styles
+
+private struct HideScrollIndicatorsModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.scrollIndicators(.hidden)
+        } else {
+            content
+        }
+    }
+}
+
+private struct LyricLineTapStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.65 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+private struct LyricPressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -515,34 +1401,61 @@ private struct PlayPauseShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let phase = min(1, max(0, phase))
-        // Two halves share their inner edge at rest, forming a single triangle.
-        let play: [[CGPoint]] = [
-            [CGPoint(x: 0.16, y: 0.08), CGPoint(x: 0.47, y: 0.26), CGPoint(x: 0.47, y: 0.74), CGPoint(x: 0.16, y: 0.92)],
-            [CGPoint(x: 0.47, y: 0.26), CGPoint(x: 0.90, y: 0.50), CGPoint(x: 0.90, y: 0.50), CGPoint(x: 0.47, y: 0.74)]
-        ]
-        let pause: [[CGPoint]] = [
-            [CGPoint(x: 0.15, y: 0.09), CGPoint(x: 0.42, y: 0.09), CGPoint(x: 0.42, y: 0.91), CGPoint(x: 0.15, y: 0.91)],
-            [CGPoint(x: 0.58, y: 0.09), CGPoint(x: 0.85, y: 0.09), CGPoint(x: 0.85, y: 0.91), CGPoint(x: 0.58, y: 0.91)]
-        ]
-        var path = Path()
-        for side in 0..<2 {
-            let points = zip(play[side], pause[side]).map { a, b in
-                CGPoint(x: rect.minX + (a.x + (b.x - a.x) * phase) * rect.width,
-                        y: rect.minY + (a.y + (b.y - a.y) * phase) * rect.height)
-            }
-            for index in points.indices {
-                let corner = points[index]
-                let previous = points[(index + 3) % 4]
-                let next = points[(index + 1) % 4]
-                let inner = side == 0 ? (1...2).contains(index) : index == 0 || index == 3
-                let rounding: CGFloat = inner ? 0.14 * phase : 0.14
-                let start = CGPoint(x: corner.x + (previous.x - corner.x) * rounding, y: corner.y + (previous.y - corner.y) * rounding)
-                let end = CGPoint(x: corner.x + (next.x - corner.x) * rounding, y: corner.y + (next.y - corner.y) * rounding)
-                if index == 0 { path.move(to: start) } else { path.addLine(to: start) }
-                path.addQuadCurve(to: end, control: corner)
-            }
-            path.closeSubpath()
+        // Uniform circular-arc rounded play triangle (exact G1 tangents) morphing into
+        // two rounded pause bars. At rest (phase == 0) emit a single closed contour so
+        // anti-aliasing can never reveal an internal seam.
+        func point(_ x: CGFloat, _ y: CGFloat, _ px: CGFloat, _ py: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + (x + (px - x) * phase) * rect.width,
+                    y: rect.minY + (y + (py - y) * phase) * rect.height)
         }
+        var path = Path()
+        if phase <= 0.001 {
+            path.move(to: point(0.160, 0.160, 0.15, 0.16))
+            path.addCurve(to: point(0.280, 0.0905, 0.22, 0.09),
+                          control1: point(0.160, 0.0986, 0.15, 0.121),
+                          control2: point(0.2264, 0.0601, 0.181, 0.09))
+            path.addLine(to: point(0.8745, 0.4305, 0.78, 0.09))
+            path.addCurve(to: point(0.9148, 0.500, 0.85, 0.16),
+                          control1: point(0.8994, 0.4448, 0.819, 0.09),
+                          control2: point(0.9148, 0.4713, 0.85, 0.121))
+            path.addCurve(to: point(0.8745, 0.5695, 0.78, 0.91),
+                          control1: point(0.9148, 0.5287, 0.85, 0.879),
+                          control2: point(0.8994, 0.5552, 0.819, 0.91))
+            path.addLine(to: point(0.280, 0.9095, 0.22, 0.91))
+            path.addCurve(to: point(0.160, 0.840, 0.15, 0.84),
+                          control1: point(0.2264, 0.9399, 0.181, 0.91),
+                          control2: point(0.160, 0.9014, 0.15, 0.879))
+            path.closeSubpath()
+            return path
+        }
+
+        path.move(to: point(0.160, 0.160, 0.15, 0.16))
+        path.addCurve(to: point(0.280, 0.0905, 0.22, 0.09),
+                      control1: point(0.160, 0.0986, 0.15, 0.121),
+                      control2: point(0.2264, 0.0601, 0.181, 0.09))
+        path.addLine(to: point(0.47, 0.1993, 0.35, 0.09))
+        path.addQuadCurve(to: point(0.47, 0.1993, 0.42, 0.16), control: point(0.47, 0.1993, 0.42, 0.09))
+        path.addLine(to: point(0.47, 0.8007, 0.42, 0.84))
+        path.addQuadCurve(to: point(0.47, 0.8007, 0.35, 0.91), control: point(0.47, 0.8007, 0.42, 0.91))
+        path.addLine(to: point(0.280, 0.9095, 0.22, 0.91))
+        path.addCurve(to: point(0.160, 0.840, 0.15, 0.84),
+                      control1: point(0.2264, 0.9399, 0.181, 0.91),
+                      control2: point(0.160, 0.9014, 0.15, 0.879))
+        path.closeSubpath()
+
+        path.move(to: point(0.47, 0.1993, 0.58, 0.16))
+        path.addQuadCurve(to: point(0.47, 0.1993, 0.65, 0.09), control: point(0.47, 0.1993, 0.58, 0.09))
+        path.addLine(to: point(0.8745, 0.4305, 0.78, 0.09))
+        path.addCurve(to: point(0.9148, 0.500, 0.85, 0.16),
+                      control1: point(0.8994, 0.4448, 0.819, 0.09),
+                      control2: point(0.9148, 0.4713, 0.85, 0.121))
+        path.addLine(to: point(0.9148, 0.500, 0.85, 0.84))
+        path.addCurve(to: point(0.8745, 0.5695, 0.78, 0.91),
+                      control1: point(0.9148, 0.5287, 0.85, 0.879),
+                      control2: point(0.8994, 0.5552, 0.819, 0.91))
+        path.addLine(to: point(0.47, 0.8007, 0.65, 0.91))
+        path.addQuadCurve(to: point(0.47, 0.8007, 0.58, 0.84), control: point(0.47, 0.8007, 0.58, 0.91))
+        path.closeSubpath()
         return path
     }
 }

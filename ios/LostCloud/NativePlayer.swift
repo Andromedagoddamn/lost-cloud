@@ -12,11 +12,62 @@ final class PlaybackClock: ObservableObject {
     @Published var elapsed: Double = 0
 }
 
+/// Encapsulates a single AVPlayer deck (active, pre-rolled standby, or outgoing crossfade).
+private final class PlaybackDeck {
+    let id = UUID()
+    let player = AVPlayer()
+    let track: Track
+    let isDirect: Bool
+    var stream: AudioStream?
+    let streamToken: UUID
+    var mixTask: Task<Void, Never>?
+    var prerolled = false
+
+    var timeObserver: Any?
+    var timeControlObserver: NSKeyValueObservation?
+    var statusObserver: NSKeyValueObservation?
+    var durationObserver: NSKeyValueObservation?
+    var standbyStatusObserver: NSKeyValueObservation?
+
+    init(track: Track, isDirect: Bool, stream: AudioStream?, streamToken: UUID) {
+        self.track = track
+        self.isDirect = isDirect
+        self.stream = stream
+        self.streamToken = streamToken
+    }
+
+    deinit {
+        teardown()
+    }
+
+    func detachActiveObservers() {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        timeControlObserver?.invalidate()
+        timeControlObserver = nil
+        statusObserver?.invalidate()
+        statusObserver = nil
+        durationObserver?.invalidate()
+        durationObserver = nil
+    }
+
+    func teardown() {
+        mixTask?.cancel()
+        mixTask = nil
+        standbyStatusObserver?.invalidate()
+        standbyStatusObserver = nil
+        detachActiveObservers()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        stream = nil
+    }
+}
+
 @MainActor
 final class PlayerStore: ObservableObject {
-    enum RepeatMode: String, CaseIterable {
-        case off, all, one
-    }
+    typealias RepeatMode = PlaybackRepeatMode
 
     @Published private(set) var current: Track?
     @Published private(set) var isPlaying = false
@@ -28,10 +79,43 @@ final class PlayerStore: ObservableObject {
     @Published private(set) var queue: [Track] = []
     @Published var shuffle = false {
         didSet {
-            if shuffle != oldValue { resetShuffle() }
+            guard !isRestoring, shuffle != oldValue else { return }
+            resetShuffle()
+            refreshLookahead()
+            persistQueueSnapshot()
         }
     }
-    @Published var repeatMode: RepeatMode = .off
+    @Published var repeatMode: RepeatMode = .off {
+        didSet {
+            guard !isRestoring, repeatMode != oldValue else { return }
+            ensureShuffleBuffer()
+            refreshLookahead()
+            persistQueueSnapshot()
+        }
+    }
+    @Published var crossfadeSeconds: Double {
+        didSet {
+            let clamped = PlaybackSettings.clampCrossfade(crossfadeSeconds)
+            if crossfadeSeconds != clamped {
+                crossfadeSeconds = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: PlaybackSettings.crossfadeKey)
+            refreshLookahead()
+        }
+    }
+    @Published var preloadEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(preloadEnabled, forKey: PlaybackSettings.preloadKey)
+            if preloadEnabled {
+                refreshLookahead()
+            } else {
+                preloadTask?.cancel()
+                preloadTask = nil
+                prunePreloadStreams(keeping: standbyDeck.map { [$0.track.id] } ?? [])
+            }
+        }
+    }
     @Published private(set) var offlineIDs: Set<String> = []
     @Published private(set) var offlineTracks: [Track] = []
     @Published private(set) var downloadingIDs: Set<String> = []
@@ -39,12 +123,26 @@ final class PlayerStore: ObservableObject {
 
     /// Exact playback clock for display; reading it does not publish or persist updates.
     var displayPosition: Double {
-        guard pendingSeek == nil, player.currentItem != nil else { return elapsed }
-        let value = player.currentTime().seconds
+        guard pendingSeek == nil, let deck = activeDeck, deck.player.currentItem != nil else { return elapsed }
+        let value = deck.player.currentTime().seconds
         return value.isFinite ? max(0, value) : elapsed
     }
 
-    private let player = AVPlayer()
+    private var activeDeck: PlaybackDeck?
+    private var standbyDeck: PlaybackDeck?
+    private var outgoingDeck: PlaybackDeck?
+
+    private var fadeTimer: DispatchSourceTimer?
+    private var fadeStartedAt: TimeInterval = 0
+    private var fadeDuration: Double = 0
+    private var outgoingStartVolume: Float = 1.0
+    private var fadeIsCrossfade = false
+
+    private var preloadTask: Task<Void, Never>?
+    private var preloadStreams: [String: AudioStream] = [:]
+    private var preloadWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var preloadFailedIDs: Set<String> = []
+
     private var audioEndpoint: URL?
     private var serverURL: URL?
     private var queueIndex: Int?
@@ -59,9 +157,18 @@ final class PlayerStore: ObservableObject {
     private var pendingSeek: UUID?
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
-    private var equalizerTask: Task<Void, Never>?
+    // Explicit downloads continue if the user skips to another song.
+    private var pinnedStreams: [String: AudioStream] = [:]
+    private var pendingPins: Set<String> = []
+    private var restoredPosition: Double?
+    private var automaticSizes: [String: Int64] = [:]
+    private var lastUse: [String: Date] = [:]
+    @Published private(set) var automaticBytes: Int64 = 0
+    private static let audioLimit: Int64 = 2 * 1024 * 1024 * 1024
     private var lastSavedSecond = -1
     private let playbackKey = "lostcloud.native.playback"
+    private var isRestoring = false
+    private let sessionWriterQueue = DispatchQueue(label: "LostCloud.playback.session", qos: .utility)
 
     private struct SavedPlayback: Codable {
         let server: String
@@ -69,18 +176,18 @@ final class PlayerStore: ObservableObject {
         let position: Double
     }
 
-    private var timeObserver: Any?
-    private var timeControlObserver: NSKeyValueObservation?
-    private var itemStatusObserver: NSKeyValueObservation?
-    private var itemDurationObserver: NSKeyValueObservation?
     private var notifications: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private weak var library: LibraryStore?
+    private var librarySubscription: AnyCancellable?
+    private var savingRemoteTrackIDs: Set<String> = []
 
     private struct OfflineEntry: Codable {
         let id: String
         let audioFile: String
         let artworkFile: String?
         let track: Track?
+        var automatic: Bool? = nil
     }
 
     private struct DownloadJob {
@@ -91,30 +198,103 @@ final class PlayerStore: ObservableObject {
     private var offlineEntries: [String: OfflineEntry] = [:]
     private var offlineArtworkURLs: [String: URL] = [:]
     private var downloads: [String: DownloadJob] = [:]
-    private let offlineDirectory: URL
+    private var offlineDirectory: URL
 
-    init() {
+    init(server: URL) {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: PlaybackSettings.crossfadeKey) != nil {
+            crossfadeSeconds = PlaybackSettings.clampCrossfade(defaults.double(forKey: PlaybackSettings.crossfadeKey))
+        } else {
+            crossfadeSeconds = PlaybackSettings.defaultCrossfade
+        }
+        if defaults.object(forKey: PlaybackSettings.preloadKey) != nil {
+            preloadEnabled = defaults.bool(forKey: PlaybackSettings.preloadKey)
+        } else {
+            preloadEnabled = true
+        }
+
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        offlineDirectory = support.appendingPathComponent("LostCloudOffline", isDirectory: true)
+        let root = support.appendingPathComponent("LostCloudOffline", isDirectory: true)
+        // Keep the 2.0 folder for the first server opened after upgrade.
+        let key = "lostcloud.offline.originalServer"
+        if defaults.string(forKey: key) == nil {
+            defaults.set(server.absoluteString, forKey: key)
+        }
+        offlineDirectory = Self.directory(for: server, root: root)
+        serverURL = server
+        applyEqualizer()
         loadOfflineIndex()
-        installPlayerObservers()
+        installNotifications()
         installRemoteCommands()
     }
 
     deinit {
         artworkTask?.cancel()
-        equalizerTask?.cancel()
+        preloadTask?.cancel()
+        fadeTimer?.cancel()
+        activeDeck?.teardown()
+        standbyDeck?.teardown()
+        outgoingDeck?.teardown()
         for job in downloads.values { job.task.cancel() }
-        if let timeObserver = timeObserver { player.removeTimeObserver(timeObserver) }
         for observer in notifications { NotificationCenter.default.removeObserver(observer) }
         for (command, target) in remoteTargets { command.removeTarget(target) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
+    private static func directory(for server: URL, root: URL) -> URL {
+        if UserDefaults.standard.string(forKey: "lostcloud.offline.originalServer") == server.absoluteString {
+            return root
+        }
+        return root.deletingLastPathComponent().appendingPathComponent("LostCloudOffline-" + fileKey(server.absoluteString))
+    }
+
+    func switchServer(to server: URL) {
+        guard serverURL != server else { return }
+        pause()
+        stopOutgoingFade(restoreActiveVolume: false)
+        itemGeneration = UUID()
+        pendingSeek = nil
+        restoredPosition = nil
+        artworkTask?.cancel()
+        preloadTask?.cancel()
+        preloadTask = nil
+        prunePreloadStreams(keeping: [])
+        preloadFailedIDs.removeAll()
+        activeDeck?.teardown()
+        activeDeck = nil
+        standbyDeck?.teardown()
+        standbyDeck = nil
+        pinnedStreams.removeAll()
+        pendingPins.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        current = nil
+        artwork = nil
+        queue = []
+        queueIndex = nil
+        serverURL = server
+        audioEndpoint = nil
+        for job in downloads.values { job.task.cancel() }
+        downloads.removeAll()
+        downloadingIDs.removeAll()
+        offlineEntries.removeAll()
+        offlineArtworkURLs.removeAll()
+        offlineIDs.removeAll()
+        offlineTracks.removeAll()
+        automaticSizes.removeAll()
+        lastUse.removeAll()
+        automaticBytes = 0
+        let root = offlineDirectory.deletingLastPathComponent().appendingPathComponent("LostCloudOffline")
+        offlineDirectory = Self.directory(for: server, root: root)
+        loadOfflineIndex()
+        updateNowPlaying()
+    }
+
     /// Starts track in the supplied order. If it is absent, it is prepended.
     func play(_ track: Track, within tracks: [Track], using store: LibraryStore) {
+        switchServer(to: store.serverURL)
         audioEndpoint = store.url("/api/audio")
         serverURL = store.serverURL
+        preloadFailedIDs.removeAll()
         var newQueue = tracks
         let index: Int
         if let found = newQueue.firstIndex(where: { $0.id == track.id }) {
@@ -127,30 +307,95 @@ final class PlayerStore: ObservableObject {
         queue = newQueue
         queueIndex = index
         resetShuffle()
-        startTrack(at: index)
+        startTrack(at: index, allowStandbyPromotion: true)
     }
 
-    /// Restores the last track without starting audio automatically.
+    /// Restores the full queue, shuffle/repeat state, and last position without starting audio automatically.
     func restore(using store: LibraryStore) {
-        guard current == nil, let data = UserDefaults.standard.data(forKey: playbackKey),
-              let saved = try? JSONDecoder().decode(SavedPlayback.self, from: data),
-              saved.server == store.serverURL.absoluteString else { return }
+        guard current == nil else { return }
+        let serverString = store.serverURL.absoluteString
+        let checkpoint: SavedPlayback? = UserDefaults.standard.data(forKey: playbackKey)
+            .flatMap { try? JSONDecoder().decode(SavedPlayback.self, from: $0) }
+            .flatMap { $0.server == serverString ? $0 : nil }
+
+        let sessionURL = Self.sessionFileURL(for: store.serverURL)
+        let savedSession: QueueSessionSnapshot<Track>? = (try? Data(contentsOf: sessionURL))
+            .flatMap { try? JSONDecoder().decode(QueueSessionSnapshot<Track>.self, from: $0) }
+            .flatMap { $0.server == serverString ? $0.sanitized() : nil }
+
+        guard savedSession != nil || checkpoint != nil else { return }
+
+        switchServer(to: store.serverURL)
         audioEndpoint = store.url("/api/audio")
         serverURL = store.serverURL
-        queue = [saved.track]
-        queueIndex = 0
-        current = saved.track
-        elapsed = max(0, saved.position)
-        duration = Self.validDuration(saved.track.duration) ?? 0
-        itemGeneration = UUID()
-        guard let endpoint = audioEndpoint else { return }
-        let source = offlineAudioURL(for: saved.track.id) ?? streamURL(saved.track.id, endpoint: endpoint)
-        let item = AVPlayerItem(url: source)
-        player.replaceCurrentItem(with: item)
-        observe(item)
-        loadArtwork(for: saved.track, generation: itemGeneration)
-        seek(saved.position)
-        updateNowPlaying()
+
+        isRestoring = true
+        defer { isRestoring = false }
+
+        if let session = savedSession {
+            queue = session.queue
+            queueIndex = session.queueIndex
+            shuffle = session.shuffle
+            repeatMode = session.repeatMode
+            shuffleHistory = session.shuffleHistory
+            shufflePosition = session.shufflePosition
+            shuffleRemaining = session.shuffleRemaining
+            let track = session.queue[session.queueIndex]
+            current = track
+            if let checkpoint, checkpoint.track.id == track.id {
+                elapsed = max(0, checkpoint.position)
+            } else {
+                elapsed = 0
+            }
+            duration = Self.validDuration(track.duration) ?? 0
+            itemGeneration = UUID()
+            restoredPosition = elapsed
+            loadArtwork(for: track, generation: itemGeneration)
+            updateNowPlaying()
+        } else if let saved = checkpoint {
+            queue = [saved.track]
+            queueIndex = 0
+            current = saved.track
+            elapsed = max(0, saved.position)
+            duration = Self.validDuration(saved.track.duration) ?? 0
+            itemGeneration = UUID()
+            // Restoring a paused session must not download a song on launch.
+            restoredPosition = elapsed
+            loadArtwork(for: saved.track, generation: itemGeneration)
+            updateNowPlaying()
+        }
+    }
+
+    private static func sessionFileURL(for server: URL) -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = support.appendingPathComponent("LostCloudPlayback", isDirectory: true)
+        return folder.appendingPathComponent("session-\(fileKey(server.absoluteString)).json")
+    }
+
+    private func persistQueueSnapshot() {
+        guard !isRestoring, let server = serverURL, let index = queueIndex, queue.indices.contains(index) else { return }
+        let snapshot = QueueSessionSnapshot(
+            server: server.absoluteString,
+            queue: queue,
+            queueIndex: index,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            shuffleHistory: shuffleHistory,
+            shufflePosition: shufflePosition,
+            shuffleRemaining: shuffleRemaining
+        )
+        let url = Self.sessionFileURL(for: server)
+        sessionWriterQueue.async {
+            let folder = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var excluded = folder
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? excluded.setResourceValues(values)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+        }
     }
 
     private func persistPlayback() {
@@ -182,11 +427,11 @@ final class PlayerStore: ObservableObject {
         if shuffle {
             guard shufflePosition > 0 else { seek(0); return }
             shufflePosition -= 1
-            startTrack(at: shuffleHistory[shufflePosition])
+            startTrack(at: shuffleHistory[shufflePosition], allowStandbyPromotion: true)
         } else if index > 0 {
-            startTrack(at: index - 1)
+            startTrack(at: index - 1, allowStandbyPromotion: true)
         } else if repeatMode == .all && queue.count > 1 {
-            startTrack(at: queue.count - 1)
+            startTrack(at: queue.count - 1, allowStandbyPromotion: true)
         } else {
             seek(0)
         }
@@ -195,15 +440,21 @@ final class PlayerStore: ObservableObject {
     /// The neighboring item as the queue will play it; nil at an actual boundary.
     func swipeNeighbor(forward: Bool) -> Track? {
         guard let index = queueIndex, queue.indices.contains(index) else { return nil }
+        ensureShuffleBuffer()
         let target: Int?
-        if shuffle {
-            if forward {
-                target = shufflePosition + 1 < shuffleHistory.count ? shuffleHistory[shufflePosition + 1] : shuffleRemaining.last
-            } else {
-                target = shufflePosition > 0 ? shuffleHistory[shufflePosition - 1] : nil
-            }
-        } else if forward {
-            target = index + 1 < queue.count ? index + 1 : (repeatMode == .all && queue.count > 1 ? 0 : nil)
+        if forward {
+            target = QueuePlanner.peekNextIndex(
+                currentIndex: index,
+                queueCount: queue.count,
+                shuffle: shuffle,
+                repeatMode: repeatMode,
+                automatically: false,
+                history: shuffleHistory,
+                position: shufflePosition,
+                remaining: shuffleRemaining
+            )
+        } else if shuffle {
+            target = shufflePosition > 0 ? shuffleHistory[shufflePosition - 1] : nil
         } else {
             target = index > 0 ? index - 1 : (repeatMode == .all && queue.count > 1 ? queue.count - 1 : nil)
         }
@@ -214,12 +465,13 @@ final class PlayerStore: ObservableObject {
     func swipeToNeighbor(forward: Bool) {
         guard swipeNeighbor(forward: forward) != nil else { return }
         let wasPlaying = isPlaying
-        if forward { advance(automatically: false) }
-        else if shuffle {
+        if forward {
+            advance(automatically: false)
+        } else if shuffle {
             shufflePosition -= 1
-            startTrack(at: shuffleHistory[shufflePosition])
+            startTrack(at: shuffleHistory[shufflePosition], allowStandbyPromotion: true)
         } else if let index = queueIndex {
-            startTrack(at: index > 0 ? index - 1 : queue.count - 1)
+            startTrack(at: index > 0 ? index - 1 : queue.count - 1, allowStandbyPromotion: true)
         }
         if !wasPlaying { pause() }
     }
@@ -256,20 +508,29 @@ final class PlayerStore: ObservableObject {
     }
 
     func seek(_ seconds: Double) {
-        guard player.currentItem != nil, seconds.isFinite else { return }
-        // Keep CMTime's integer representation in range even for malformed input.
+        guard (activeDeck?.player.currentItem != nil || restoredPosition != nil), seconds.isFinite else { return }
+        // Seeking takes direct control of the current track, so end any overlapping crossfade.
+        stopOutgoingFade(restoreActiveVolume: true)
         let target = min(1_000_000_000, max(0, duration > 0 ? min(seconds, duration) : seconds))
         reachedEnd = duration > 0 && target >= duration
         elapsed = target
         persistPlayback()
+        if restoredPosition != nil {
+            restoredPosition = target
+            updateNowPlaying()
+            return
+        }
+        guard let deck = activeDeck else { return }
         let token = UUID()
         pendingSeek = token
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor [weak self] in
+        deck.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak deck] _ in
+            Task { @MainActor [weak self, weak deck] in
                 guard let self = self, self.pendingSeek == token else { return }
                 self.pendingSeek = nil
-                let position = self.player.currentTime().seconds
-                if position.isFinite { self.elapsed = max(0, position) }
+                if let deck, self.activeDeck === deck {
+                    let position = deck.player.currentTime().seconds
+                    if position.isFinite { self.elapsed = max(0, position) }
+                }
                 self.updateNowPlaying()
             }
         }
@@ -279,18 +540,58 @@ final class PlayerStore: ObservableObject {
     /// Downloads a complete, locally playable copy. Errors are exposed in errorMessage.
     /// Multiple requests for the same track share one job.
     func download(_ track: Track, using store: LibraryStore) async {
-        if isOffline(track) { return }
+        switchServer(to: store.serverURL)
+        if isOffline(track) { pin(track); return }
+        if let job = downloads[track.id] {
+            pendingPins.insert(track.id)
+            await job.task.value
+            return
+        }
+        if pinnedStreams[track.id] != nil { return }
+        if let active = activeDeck, active.track.id == track.id, let stream = active.stream {
+            pinnedStreams[track.id] = stream
+            pendingPins.insert(track.id)
+            downloadingIDs.insert(track.id)
+            return
+        }
+        if let standby = standbyDeck, standby.track.id == track.id, let stream = standby.stream {
+            pinnedStreams[track.id] = stream
+            pendingPins.insert(track.id)
+            downloadingIDs.insert(track.id)
+            stream.warm()
+            return
+        }
+        if let preloading = preloadStreams[track.id] {
+            pinnedStreams[track.id] = preloading
+            pendingPins.insert(track.id)
+            downloadingIDs.insert(track.id)
+            preloading.warm()
+            return
+        }
+        await save(track, endpoint: store.url("/api/audio"), server: store.serverURL, received: nil, automaticOverride: false)
+    }
+
+    private func save(
+        _ track: Track,
+        endpoint: URL,
+        server: URL,
+        received: (URL, HTTPURLResponse)?,
+        automaticOverride: Bool? = nil
+    ) async {
+        defer { if let received { try? FileManager.default.removeItem(at: received.0) } }
+        if isOffline(track) || serverURL != server { return }
         if let job = downloads[track.id] {
             await job.task.value
             return
         }
-        errorMessage = nil
+        let automatic = automaticOverride ?? (received != nil)
+        if !automatic { errorMessage = nil }
         let jobID = UUID()
-        let endpoint = store.url("/api/audio")
         let source = audioURL(track.id, endpoint: endpoint)
-        let cover = artworkURL(track, baseURL: store.serverURL)
+        let cover = artworkURL(track, baseURL: server)
         let directory = offlineDirectory
         let id = track.id
+        let showSpinner = !automatic || pendingPins.contains(id)
         let stage = FileManager.default.temporaryDirectory.appendingPathComponent(
             "LostCloud-download-\(UUID().uuidString)", isDirectory: true
         )
@@ -298,14 +599,21 @@ final class PlayerStore: ObservableObject {
             defer {
                 try? FileManager.default.removeItem(at: stage)
                 if let self = self, self.downloads[id]?.id == jobID {
+                    self.pendingPins.remove(id)
                     self.downloads.removeValue(forKey: id)
                     self.downloadingIDs.remove(id)
                 }
             }
             do {
-                let entry = try await Self.prepareDownload(track: track, source: source, cover: cover, stage: stage)
+                var entry = try await Self.prepareDownload(track: track, source: source, cover: cover, stage: stage, received: received)
                 try Task.checkCancellation()
                 guard let self = self, self.downloads[id]?.id == jobID else { return }
+                let bytes = Int64(Self.fileSize(stage.appendingPathComponent(entry.audioFile)))
+                if automatic && !self.pendingPins.contains(id) {
+                    guard bytes <= Self.audioLimit else { return }
+                    entry.automatic = true
+                    try JSONEncoder().encode(entry).write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
+                }
                 let destination = directory.appendingPathComponent(Self.fileKey(id), isDirectory: true)
                 if FileManager.default.fileExists(atPath: destination.path) {
                     try FileManager.default.removeItem(at: destination)
@@ -313,18 +621,84 @@ final class PlayerStore: ObservableObject {
                 try FileManager.default.moveItem(at: stage, to: destination)
                 self.offlineEntries[id] = entry
                 self.offlineArtworkURLs[id] = Self.cachedArtworkURL(entry, folder: destination)
+                if entry.automatic == true {
+                    self.automaticSizes[id] = bytes
+                    self.lastUse[id] = Date()
+                    self.trimAutomatic(keeping: id)
+                }
                 self.offlineIDs.insert(id)
                 self.updateOfflineTracks()
+                self.offlineDidBecomeAvailable(trackID: id)
             } catch is CancellationError {
                 // Removing a track or cancelling its download is not an error.
             } catch {
                 guard let self = self, self.downloads[id]?.id == jobID, !Task.isCancelled else { return }
+                if automatic && !self.pendingPins.contains(id) { return }
                 self.errorMessage = "Не удалось сохранить трек: \(error.localizedDescription)"
             }
         }
         downloads[track.id] = DownloadJob(id: jobID, task: task)
-        downloadingIDs.insert(track.id)
+        if showSpinner { downloadingIDs.insert(track.id) }
         await task.value
+    }
+
+    func isAutomatic(_ track: Track) -> Bool { automaticSizes[track.id] != nil }
+
+    func pin(_ track: Track) {
+        guard var entry = offlineEntries[track.id], entry.automatic == true else { return }
+        entry.automatic = nil
+        let file = offlineDirectory.appendingPathComponent(Self.fileKey(track.id)).appendingPathComponent("manifest.json")
+        do {
+            try JSONEncoder().encode(entry).write(to: file, options: .atomic)
+            offlineEntries[track.id] = entry
+            automaticSizes.removeValue(forKey: track.id)
+            lastUse.removeValue(forKey: track.id)
+            automaticBytes = automaticSizes.values.reduce(0, +)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func trimAutomatic(keeping id: String?) {
+        var total = automaticSizes.values.reduce(0, +)
+        automaticBytes = total
+        if total > Self.audioLimit {
+            let protectedIDs = Set([id, current?.id, standbyDeck?.track.id].compactMap { $0 })
+            for (key, _) in lastUse.sorted(by: { $0.value < $1.value }) where !protectedIDs.contains(key) {
+                guard let size = automaticSizes[key], let track = offlineEntries[key]?.track else { continue }
+                removeOffline(track)
+                if automaticSizes[key] == nil { total -= size }
+                if total <= Self.audioLimit { break }
+            }
+        }
+        automaticBytes = total
+    }
+
+    func clearAutomatic() {
+        let manager = FileManager.default
+        var discarded: [URL] = []
+        for id in Array(automaticSizes.keys) {
+            let from = offlineDirectory.appendingPathComponent(Self.fileKey(id))
+            let trash = manager.temporaryDirectory.appendingPathComponent("lc-removed-" + UUID().uuidString)
+            do {
+                if manager.fileExists(atPath: from.path) {
+                    try manager.moveItem(at: from, to: trash)
+                    discarded.append(trash)
+                }
+                automaticSizes.removeValue(forKey: id)
+                lastUse.removeValue(forKey: id)
+                offlineEntries.removeValue(forKey: id)
+                offlineArtworkURLs.removeValue(forKey: id)
+                if standbyDeck?.track.id == id {
+                    standbyDeck?.teardown()
+                    standbyDeck = nil
+                }
+            } catch { errorMessage = error.localizedDescription }
+        }
+        automaticBytes = automaticSizes.values.reduce(0, +)
+        offlineIDs = Set(offlineEntries.keys)
+        updateOfflineTracks()
+        Task.detached(priority: .utility) { [discarded] in
+            for folder in discarded { try? FileManager.default.removeItem(at: folder) }
+        }
     }
 
     func isOffline(_ track: Track) -> Bool {
@@ -340,19 +714,30 @@ final class PlayerStore: ObservableObject {
         guard let filename = entry.artworkFile else { return nil }
         let file = folder.appendingPathComponent(filename)
         guard fileSize(file) > 0, var components = URLComponents(url: file, resolvingAgainstBaseURL: false) else { return nil }
-        // A fresh cache identity avoids stale covers after removing and re-downloading a track.
         components.fragment = UUID().uuidString
         return components.url
     }
 
     func removeOffline(_ track: Track) {
-        // A cancelled or superseded job must never recreate a copy after removal.
+        pinnedStreams.removeValue(forKey: track.id)
+        pendingPins.remove(track.id)
+        if preloadStreams.removeValue(forKey: track.id) != nil {
+            resumePreloadWaiters(for: track.id)
+        }
+        if standbyDeck?.track.id == track.id {
+            standbyDeck?.teardown()
+            standbyDeck = nil
+        }
         downloads.removeValue(forKey: track.id)?.task.cancel()
         downloadingIDs.remove(track.id)
         let directory = offlineDirectory.appendingPathComponent(Self.fileKey(track.id), isDirectory: true)
         do {
             if FileManager.default.fileExists(atPath: directory.path) {
                 try FileManager.default.removeItem(at: directory)
+            }
+            if let bytes = automaticSizes.removeValue(forKey: track.id) {
+                lastUse.removeValue(forKey: track.id)
+                automaticBytes -= bytes
             }
             offlineEntries.removeValue(forKey: track.id)
             offlineArtworkURLs.removeValue(forKey: track.id)
@@ -364,39 +749,82 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    // MARK: Playback and queue
+    // MARK: - Dual-Deck Playback, Crossfade & Gapless Handoff
 
-    private func startTrack(at index: Int) {
+    private func startTrack(at index: Int, allowStandbyPromotion: Bool) {
         guard queue.indices.contains(index), let endpoint = audioEndpoint else { return }
         let track = queue[index]
+
+        // If an older track is currently playing, gently micro-fade it out over 65 ms
+        // so manual skips never click mid-waveform while the new track starts immediately.
+        let previousActive = activeDeck
+        let shouldMicroFade = previousActive != nil && isPlaying && previousActive?.player.rate != 0
+
+        stopOutgoingFade(restoreActiveVolume: false)
+        activeDeck = nil
+
+        let nextDeck: PlaybackDeck
+        if allowStandbyPromotion,
+           let standby = standbyDeck,
+           standby.track.id == track.id,
+           standby.player.currentItem != nil,
+           standby.player.currentItem?.status != .failed {
+            standbyDeck = nil
+            standby.standbyStatusObserver?.invalidate()
+            standby.standbyStatusObserver = nil
+            nextDeck = standby
+        } else {
+            standbyDeck?.teardown()
+            standbyDeck = nil
+            nextDeck = buildDeck(for: track, endpoint: endpoint, direct: false)
+        }
+
+        if shouldMicroFade, let previousActive {
+            previousActive.detachActiveObservers()
+            beginFade(outgoing: previousActive, duration: 0.065, isCrossfade: false)
+        } else {
+            previousActive?.teardown()
+        }
+
+        nextDeck.player.volume = 1.0
+        activeDeck = nextDeck
+        attachActiveObservers(to: nextDeck)
+
         queueIndex = index
         current = track
         elapsed = 0
-        duration = Self.validDuration(track.duration) ?? 0
+        let itemDur = nextDeck.player.currentItem.flatMap { Self.validDuration($0.duration.seconds) }
+        duration = itemDur ?? Self.validDuration(track.duration) ?? 0
         reachedEnd = false
         pendingSeek = nil
         itemGeneration = UUID()
-        let source = offlineAudioURL(for: track.id) ?? streamURL(track.id, endpoint: endpoint)
-        let item = AVPlayerItem(url: source)
-        itemStatusObserver = nil
-        itemDurationObserver = nil
-        player.replaceCurrentItem(with: item)
-        observe(item)
+        restoredPosition = nil
         loadArtwork(for: track, generation: itemGeneration)
         errorMessage = nil
         persistPlayback()
+        persistQueueSnapshot()
         updateNowPlaying()
         resume()
+        refreshLookahead()
     }
 
     private func resume() {
-        guard player.currentItem != nil else { return }
+        if let position = restoredPosition, let track = current, let endpoint = audioEndpoint {
+            restoredPosition = nil
+            let deck = buildDeck(for: track, endpoint: endpoint, direct: false)
+            activeDeck?.teardown()
+            activeDeck = deck
+            attachActiveObservers(to: deck)
+            seek(position)
+            refreshLookahead()
+        }
+        guard let deck = activeDeck, deck.player.currentItem != nil else { return }
         if interrupted {
             resumeAfterInterruption = true
             return
         }
-        if player.currentItem?.status == .failed, let index = queueIndex {
-            startTrack(at: index)
+        if deck.player.currentItem?.status == .failed, let index = queueIndex {
+            startTrack(at: index, allowStandbyPromotion: false)
             return
         }
         do {
@@ -410,11 +838,14 @@ final class PlayerStore: ObservableObject {
             if reachedEnd {
                 reachedEnd = false
                 elapsed = 0
-                player.seek(to: .zero)
+                deck.player.seek(to: .zero)
+            }
+            if outgoingDeck == nil {
+                deck.player.volume = 1.0
             }
             wantsPlayback = true
             isPlaying = true
-            player.play()
+            deck.player.play()
             updateNowPlaying()
         } catch {
             wantsPlayback = false
@@ -427,7 +858,8 @@ final class PlayerStore: ObservableObject {
     private func pause() {
         resumeAfterInterruption = false
         wantsPlayback = false
-        player.pause()
+        stopOutgoingFade(restoreActiveVolume: true)
+        activeDeck?.player.pause()
         isPlaying = false
         persistPlayback()
         updateNowPlaying()
@@ -443,47 +875,386 @@ final class PlayerStore: ObservableObject {
         shuffleHistory = [index]
         shufflePosition = 0
         shuffleRemaining = queue.indices.filter { $0 != index }.shuffled()
+        ensureShuffleBuffer()
+    }
+
+    private func ensureShuffleBuffer() {
+        guard shuffle, let index = queueIndex, queue.indices.contains(index) else { return }
+        QueuePlanner.ensureShuffleLookahead(
+            currentIndex: index,
+            queueCount: queue.count,
+            repeatMode: repeatMode,
+            history: shuffleHistory,
+            position: shufflePosition,
+            remaining: &shuffleRemaining
+        )
+    }
+
+    /// Commits queue movement one step forward and returns the target queue index.
+    private func consumeNextQueueIndex(automatically: Bool) -> Int? {
+        guard let index = queueIndex, queue.indices.contains(index) else { return nil }
+        if automatically && repeatMode == .one {
+            return index
+        }
+        ensureShuffleBuffer()
+        if shuffle {
+            if shufflePosition + 1 < shuffleHistory.count {
+                shufflePosition += 1
+                return shuffleHistory[shufflePosition]
+            }
+            if shuffleRemaining.isEmpty && repeatMode == .all {
+                shuffleRemaining = queue.indices.filter { $0 != index }.shuffled()
+                if shuffleRemaining.isEmpty { shuffleRemaining = [index] }
+            }
+            if let chosen = shuffleRemaining.popLast() {
+                shuffleHistory.append(chosen)
+                shufflePosition = shuffleHistory.count - 1
+                ensureShuffleBuffer()
+                return chosen
+            }
+            return nil
+        } else if index + 1 < queue.count {
+            return index + 1
+        } else {
+            return repeatMode == .all ? 0 : nil
+        }
     }
 
     private func advance(automatically: Bool) {
         guard let index = queueIndex, queue.indices.contains(index) else { return }
         if automatically && repeatMode == .one {
-            reachedEnd = false
-            elapsed = 0
-            player.seek(to: .zero)
-            resume()
+            if standbyDeck?.track.id == queue[index].id, standbyDeck?.player.currentItem != nil {
+                startTrack(at: index, allowStandbyPromotion: true)
+            } else {
+                stopOutgoingFade(restoreActiveVolume: true)
+                reachedEnd = false
+                elapsed = 0
+                activeDeck?.player.seek(to: .zero)
+                resume()
+                refreshLookahead()
+            }
             return
         }
-        let nextIndex: Int?
-        if shuffle {
-            if shufflePosition + 1 < shuffleHistory.count {
-                shufflePosition += 1
-                nextIndex = shuffleHistory[shufflePosition]
-            } else {
-                if shuffleRemaining.isEmpty && repeatMode == .all {
-                    shuffleRemaining = queue.indices.filter { $0 != index }.shuffled()
-                    if shuffleRemaining.isEmpty { shuffleRemaining = [index] }
-                }
-                if let chosen = shuffleRemaining.popLast() {
-                    shuffleHistory.append(chosen)
-                    shufflePosition = shuffleHistory.count - 1
-                    nextIndex = chosen
-                } else {
-                    nextIndex = nil
-                }
-            }
-        } else if index + 1 < queue.count {
-            nextIndex = index + 1
-        } else {
-            nextIndex = repeatMode == .all ? 0 : nil
-        }
-        if let nextIndex = nextIndex {
-            startTrack(at: nextIndex)
+        if let nextIndex = consumeNextQueueIndex(automatically: automatically) {
+            startTrack(at: nextIndex, allowStandbyPromotion: true)
         } else if automatically {
+            stopOutgoingFade(restoreActiveVolume: true)
             reachedEnd = true
             pause()
             if duration > 0 { elapsed = duration }
             updateNowPlaying()
+        }
+    }
+
+    /// Smoothly overlaps the ending track with the pre-warmed next track using an equal-power curve.
+    private func beginCrossfadeIfReady(at position: Double) {
+        guard wantsPlayback, isPlaying, outgoingDeck == nil, pendingSeek == nil,
+              let outgoing = activeDeck, let currentIdx = queueIndex, queue.indices.contains(currentIdx),
+              let endpoint = audioEndpoint else { return }
+
+        guard CrossfadeMath.shouldBeginCrossfade(position: position, duration: duration, configured: crossfadeSeconds) else {
+            return
+        }
+
+        ensureShuffleBuffer()
+        guard let peekedIndex = QueuePlanner.peekNextIndex(
+            currentIndex: currentIdx,
+            queueCount: queue.count,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            automatically: true,
+            history: shuffleHistory,
+            position: shufflePosition,
+            remaining: shuffleRemaining
+        ), queue.indices.contains(peekedIndex) else {
+            return
+        }
+
+        // For repeat-one on an uncached stream still downloading, wait for natural loop boundary.
+        if peekedIndex == currentIdx && standbyDeck == nil && !isOffline(queue[peekedIndex]) {
+            return
+        }
+
+        guard let committedIndex = consumeNextQueueIndex(automatically: true),
+              queue.indices.contains(committedIndex) else { return }
+        let nextTrack = queue[committedIndex]
+
+        let incoming: PlaybackDeck
+        if let standby = standbyDeck,
+           standby.track.id == nextTrack.id,
+           standby.player.currentItem != nil,
+           standby.player.currentItem?.status != .failed {
+            standbyDeck = nil
+            standby.standbyStatusObserver?.invalidate()
+            standby.standbyStatusObserver = nil
+            incoming = standby
+        } else {
+            standbyDeck?.teardown()
+            standbyDeck = nil
+            incoming = buildDeck(for: nextTrack, endpoint: endpoint, direct: false)
+        }
+
+        let effective = CrossfadeMath.effectiveDuration(configured: crossfadeSeconds, trackDuration: duration)
+        let remaining = max(0.35, min(effective, duration - position))
+
+        outgoing.detachActiveObservers()
+        incoming.player.volume = 0
+        activeDeck = incoming
+        attachActiveObservers(to: incoming)
+
+        queueIndex = committedIndex
+        current = nextTrack
+        elapsed = 0
+        let incomingDur = incoming.player.currentItem.flatMap { Self.validDuration($0.duration.seconds) }
+        duration = incomingDur ?? Self.validDuration(nextTrack.duration) ?? 0
+        reachedEnd = false
+        pendingSeek = nil
+        itemGeneration = UUID()
+        loadArtwork(for: nextTrack, generation: itemGeneration)
+        persistPlayback()
+        persistQueueSnapshot()
+
+        beginFade(outgoing: outgoing, duration: remaining, isCrossfade: true)
+        incoming.player.play()
+        updateNowPlaying()
+        refreshLookahead()
+    }
+
+    private func beginFade(outgoing: PlaybackDeck, duration: Double, isCrossfade: Bool) {
+        fadeTimer?.cancel()
+        fadeTimer = nil
+        outgoingDeck?.teardown()
+
+        outgoingDeck = outgoing
+        outgoingStartVolume = max(0.01, outgoing.player.volume)
+        fadeDuration = max(0.05, duration)
+        fadeStartedAt = ProcessInfo.processInfo.systemUptime
+        fadeIsCrossfade = isCrossfade
+
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(40), leeway: .milliseconds(8))
+        timer.setEventHandler { [weak self] in
+            self?.stepFade()
+        }
+        fadeTimer = timer
+        timer.resume()
+    }
+
+    private func stepFade() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let progress = min(1.0, max(0.0, (now - fadeStartedAt) / max(0.05, fadeDuration)))
+
+        if fadeIsCrossfade {
+            let gains = CrossfadeMath.equalPowerGains(progress: progress)
+            outgoingDeck?.player.volume = outgoingStartVolume * gains.outgoing
+            activeDeck?.player.volume = gains.incoming
+        } else {
+            outgoingDeck?.player.volume = outgoingStartVolume * Float(1.0 - progress)
+        }
+
+        if progress >= 1.0 {
+            stopOutgoingFade(restoreActiveVolume: true)
+        }
+    }
+
+    private func stopOutgoingFade(restoreActiveVolume: Bool) {
+        fadeTimer?.cancel()
+        fadeTimer = nil
+        outgoingDeck?.teardown()
+        outgoingDeck = nil
+        fadeIsCrossfade = false
+        if restoreActiveVolume {
+            activeDeck?.player.volume = 1.0
+        }
+    }
+
+    // MARK: - Standby Pre-warming & 3-Track Sequential Preloading
+
+    private func refreshLookahead() {
+        guard let currentIdx = queueIndex, queue.indices.contains(currentIdx), let endpoint = audioEndpoint else {
+            standbyDeck?.teardown()
+            standbyDeck = nil
+            preloadTask?.cancel()
+            preloadTask = nil
+            prunePreloadStreams(keeping: [])
+            return
+        }
+
+        ensureShuffleBuffer()
+        prepareStandbyDeck(currentIndex: currentIdx, endpoint: endpoint)
+        schedulePreload(currentIndex: currentIdx, endpoint: endpoint)
+    }
+
+    private func prepareStandbyDeck(currentIndex: Int, endpoint: URL) {
+        guard let nextIdx = QueuePlanner.peekNextIndex(
+            currentIndex: currentIndex,
+            queueCount: queue.count,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            automatically: true,
+            history: shuffleHistory,
+            position: shufflePosition,
+            remaining: shuffleRemaining
+        ), queue.indices.contains(nextIdx) else {
+            standbyDeck?.teardown()
+            standbyDeck = nil
+            return
+        }
+
+        let nextTrack = queue[nextIdx]
+
+        // Avoid opening a duplicate network stream against the currently streaming track in repeat-one;
+        // once the active stream finishes caching to disk, `offlineDidBecomeAvailable` will build standby.
+        if nextTrack.id == current?.id && !isOffline(nextTrack) {
+            standbyDeck?.teardown()
+            standbyDeck = nil
+            return
+        }
+
+        if let existing = standbyDeck {
+            if existing.track.id == nextTrack.id && existing.player.currentItem?.status != .failed {
+                return
+            }
+            existing.teardown()
+            standbyDeck = nil
+        }
+
+        let deck = buildDeck(for: nextTrack, endpoint: endpoint, direct: false, startWarmingStream: preloadEnabled)
+        deck.player.volume = 0
+        if let standbyItem = deck.player.currentItem {
+            deck.standbyStatusObserver = standbyItem.observe(\.status, options: [.new]) { [weak self, weak deck, weak standbyItem] _, _ in
+                Task { @MainActor [weak self, weak deck, weak standbyItem] in
+                    guard let self, let deck, let item = standbyItem, self.standbyDeck === deck else { return }
+                    if item.status == .failed && !deck.isDirect, let ep = self.audioEndpoint {
+                        // Fallback to direct URL asset if byte-range loading failed on standby.
+                        deck.teardown()
+                        let fallback = self.buildDeck(for: nextTrack, endpoint: ep, direct: true, startWarmingStream: false)
+                        fallback.player.volume = 0
+                        self.standbyDeck = fallback
+                    }
+                }
+            }
+        }
+        standbyDeck = deck
+    }
+
+    private func prerollStandbyIfApproachingTransition(remaining: Double) {
+        let prerollWindow = max(3.0, crossfadeSeconds + 2.5)
+        guard remaining <= prerollWindow,
+              isPlaying, wantsPlayback,
+              let standby = standbyDeck,
+              !standby.prerolled,
+              standby.player.rate == 0,
+              standby.player.currentItem?.status == .readyToPlay else { return }
+        standby.prerolled = true
+        standby.player.preroll(atRate: 1.0) { _ in }
+    }
+
+    private func schedulePreload(currentIndex: Int, endpoint: URL) {
+        preloadTask?.cancel()
+        preloadTask = nil
+
+        let upcomingIdx = QueuePlanner.upcomingIndices(
+            currentIndex: currentIndex,
+            queueCount: queue.count,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            history: shuffleHistory,
+            position: shufflePosition,
+            remaining: shuffleRemaining,
+            limit: PlaybackSettings.preloadCount
+        )
+        let upcomingTracks = upcomingIdx.compactMap { queue.indices.contains($0) ? queue[$0] : nil }
+        var allowedIDs = Set(upcomingTracks.map(\.id))
+        if let standbyID = standbyDeck?.track.id { allowedIDs.insert(standbyID) }
+        prunePreloadStreams(keeping: allowedIDs)
+
+        guard !upcomingTracks.isEmpty, let server = serverURL else { return }
+        let audioPreloadEnabled = preloadEnabled
+
+        preloadTask = Task { @MainActor [weak self] in
+            // Brief debounce prevents network churn when the user taps Next repeatedly.
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.serverURL == server else { return }
+
+            // Warm full-size and thumbnail covers for all 3 upcoming tracks for instant swiping & Lock Screen.
+            for track in upcomingTracks {
+                guard !Task.isCancelled, self.serverURL == server else { return }
+                let local = self.offlineArtworkURL(for: track)
+                let remote = self.artworkURL(track, baseURL: server)
+                Task(priority: .utility) {
+                    _ = await ArtworkLoader.image(local: local, remote: remote, pixels: 1024)
+                }
+            }
+
+            guard audioPreloadEnabled else { return }
+
+            // Preload upcoming audio tracks sequentially (+1 -> +2 -> +3) so Track +1 gets
+            // 100% of available bandwidth before Track +2 begins.
+            for track in upcomingTracks {
+                guard !Task.isCancelled, self.serverURL == server, self.preloadEnabled else { return }
+                if self.isOffline(track) || self.downloads[track.id] != nil || self.preloadFailedIDs.contains(track.id) {
+                    continue
+                }
+                if self.activeDeck?.track.id == track.id {
+                    continue
+                }
+                await self.preloadSingleTrack(track, endpoint: endpoint, server: server)
+            }
+        }
+    }
+
+    private func preloadSingleTrack(_ track: Track, endpoint: URL, server: URL) async {
+        guard !isOffline(track), serverURL == server else { return }
+
+        let loader: AudioStream
+        if let existing = preloadStreams[track.id] {
+            loader = existing
+        } else if let standby = standbyDeck, standby.track.id == track.id, let standbyStream = standby.stream {
+            preloadStreams[track.id] = standbyStream
+            loader = standbyStream
+        } else {
+            guard let created = makeAudioStream(for: track, endpoint: endpoint, server: server, token: UUID(), isPreload: true) else {
+                return
+            }
+            preloadStreams[track.id] = created
+            loader = created
+        }
+
+        loader.warm()
+
+        guard preloadStreams[track.id] != nil else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            if self.preloadStreams[track.id] != nil {
+                self.preloadWaiters[track.id, default: []].append(continuation)
+            } else {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func prunePreloadStreams(keeping allowedIDs: Set<String>) {
+        for id in Array(preloadStreams.keys) where !allowedIDs.contains(id) {
+            preloadStreams.removeValue(forKey: id)
+            resumePreloadWaiters(for: id)
+        }
+    }
+
+    private func resumePreloadWaiters(for trackID: String) {
+        guard let waiters = preloadWaiters.removeValue(forKey: trackID) else { return }
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    private func offlineDidBecomeAvailable(trackID: String) {
+        if preloadStreams.removeValue(forKey: trackID) != nil {
+            resumePreloadWaiters(for: trackID)
+        }
+        // In repeat-one, once the playing track finishes caching to disk we can prepare its standby loop.
+        if repeatMode == .one, current?.id == trackID, standbyDeck == nil,
+           let idx = queueIndex, let ep = audioEndpoint {
+            prepareStandbyDeck(currentIndex: idx, endpoint: ep)
         }
     }
 
@@ -492,50 +1263,179 @@ final class PlayerStore: ObservableObject {
         return value
     }
 
-    // MARK: Player observations and interruptions
+    // MARK: - Deck Construction & Observers
 
-    private func installPlayerObservers() {
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
-        ) { [weak self] _ in
+    private func makeAudioStream(
+        for track: Track,
+        endpoint: URL,
+        server: URL,
+        token: UUID,
+        isPreload: Bool
+    ) -> AudioStream? {
+        let source = audioURL(track.id, endpoint: endpoint)
+        return try? AudioStream(source: source, onFailure: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, self.player.currentItem != nil, self.pendingSeek == nil else { return }
-                let value = self.player.currentTime().seconds
-                if value.isFinite {
-                    self.elapsed = max(0, value)
-                    let checkpoint = Int(self.elapsed) / 5
-                    if checkpoint != self.lastSavedSecond {
-                        self.lastSavedSecond = checkpoint
-                        self.persistPlayback()
+                await self?.streamFailed(track, server: server, endpoint: endpoint, token: token, isPreload: isPreload)
+            }
+        }, completion: { [weak self] url, response in
+            // Hard link before returning to the loader so a skip cannot
+            // delete the completed bytes before the main actor sees them.
+            let copy = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            do { try FileManager.default.linkItem(at: url, to: copy) } catch {
+                Task { @MainActor [weak self] in
+                    await self?.streamFailed(track, server: server, endpoint: endpoint, token: token, isPreload: isPreload)
+                }
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.serverURL == server else { try? FileManager.default.removeItem(at: copy); return }
+                self.pinnedStreams.removeValue(forKey: track.id)
+                if self.preloadStreams.removeValue(forKey: track.id) != nil {
+                    self.resumePreloadWaiters(for: track.id)
+                }
+                await self.save(track, endpoint: endpoint, server: server, received: (copy, response))
+            }
+        })
+    }
+
+    private func buildDeck(
+        for track: Track,
+        endpoint: URL,
+        direct: Bool,
+        startWarmingStream: Bool = false
+    ) -> PlaybackDeck {
+        let token = UUID()
+        let source = audioURL(track.id, endpoint: endpoint)
+        let asset: AVURLAsset
+        var deckStream: AudioStream?
+
+        if !direct, let local = offlineAudioURL(for: track.id) {
+            asset = AVURLAsset(url: local)
+            if automaticSizes[track.id] != nil {
+                lastUse[track.id] = Date()
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: local.deletingLastPathComponent().path)
+            }
+        } else if !direct, let existingPreload = preloadStreams[track.id] {
+            deckStream = existingPreload
+            asset = existingPreload.makeAsset()
+            if startWarmingStream { existingPreload.warm() }
+        } else if !direct, let server = serverURL,
+                  downloads[track.id] == nil,
+                  pinnedStreams[track.id] == nil,
+                  !preloadFailedIDs.contains(track.id),
+                  let loader = makeAudioStream(for: track, endpoint: endpoint, server: server, token: token, isPreload: startWarmingStream) {
+            deckStream = loader
+            if startWarmingStream {
+                preloadStreams[track.id] = loader
+                loader.warm()
+            }
+            asset = loader.makeAsset()
+        } else {
+            asset = AVURLAsset(url: source)
+        }
+
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 12
+        let deck = PlaybackDeck(track: track, isDirect: direct, stream: deckStream, streamToken: token)
+        deck.player.replaceCurrentItem(with: item)
+        deck.mixTask = Task { [weak deck, weak item] in
+            guard let audio = try? await asset.loadTracks(withMediaType: .audio).first,
+                  !Task.isCancelled, let deck, let item, deck.player.currentItem === item else { return }
+            item.audioMix = LCMakeAudioMix(audio)
+        }
+        return deck
+    }
+
+    private func attachActiveObservers(to deck: PlaybackDeck) {
+        deck.detachActiveObservers()
+
+        deck.timeObserver = deck.player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.10, preferredTimescale: 600), queue: .main
+        ) { [weak self, weak deck] _ in
+            Task { @MainActor [weak self, weak deck] in
+                guard let self, let deck, self.activeDeck === deck,
+                      deck.player.currentItem != nil, self.pendingSeek == nil else { return }
+                let value = deck.player.currentTime().seconds
+                guard value.isFinite else { return }
+                let position = max(0, value)
+                self.elapsed = position
+
+                let checkpoint = Int(position) / 5
+                if checkpoint != self.lastSavedSecond {
+                    self.lastSavedSecond = checkpoint
+                    self.persistPlayback()
+                }
+
+                if self.duration > 0 {
+                    let remaining = max(0, self.duration - position)
+                    self.prerollStandbyIfApproachingTransition(remaining: remaining)
+                    self.beginCrossfadeIfReady(at: position)
+                }
+            }
+        }
+
+        deck.timeControlObserver = deck.player.observe(\.timeControlStatus, options: [.new]) { [weak self, weak deck] _, _ in
+            Task { @MainActor [weak self, weak deck] in
+                guard let self, let deck, self.activeDeck === deck else { return }
+                let nowPlaying = self.wantsPlayback && deck.player.timeControlStatus != .paused
+                if self.isPlaying != nowPlaying {
+                    self.isPlaying = nowPlaying
+                    self.updateNowPlaying()
+                }
+            }
+        }
+
+        if let item = deck.player.currentItem {
+            deck.statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak deck, weak item] _, _ in
+                Task { @MainActor [weak self, weak deck, weak item] in
+                    guard let self, let deck, let item,
+                          self.activeDeck === deck, deck.player.currentItem === item else { return }
+                    if item.status == .failed {
+                        self.playbackFailed(item.error?.localizedDescription)
                     }
                 }
-                self.updateNowPlaying()
+            }
+            deck.durationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self, weak deck, weak item] _, _ in
+                Task { @MainActor [weak self, weak deck, weak item] in
+                    guard let self, let deck, let item,
+                          self.activeDeck === deck, deck.player.currentItem === item else { return }
+                    if let value = Self.validDuration(item.duration.seconds), abs(self.duration - value) > 0.05 {
+                        self.duration = value
+                        self.updateNowPlaying()
+                    }
+                }
             }
         }
-        timeControlObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.isPlaying = self.wantsPlayback && self.player.timeControlStatus != .paused
-                self.updateNowPlaying()
-            }
-        }
+    }
+
+    private func installNotifications() {
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: .lostCloudEqualizerChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.scheduleEqualizerReload() }
+            Task { @MainActor [weak self] in self?.applyEqualizer() }
         })
         notifications.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             let item = note.object as? AVPlayerItem
             Task { @MainActor [weak self] in
-                guard let self = self, let item = item, self.player.currentItem === item else { return }
-                self.advance(automatically: true)
+                guard let self, let item else { return }
+                if self.activeDeck?.player.currentItem === item {
+                    self.advance(automatically: true)
+                } else if self.outgoingDeck?.player.currentItem === item {
+                    // Outgoing crossfade track ended naturally; release it while letting incoming finish its ramp.
+                    self.outgoingDeck?.teardown()
+                    self.outgoingDeck = nil
+                }
             }
         })
         notifications.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             let item = note.object as? AVPlayerItem
             let message = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor [weak self] in
-                guard let self = self, let item = item, self.player.currentItem === item else { return }
-                self.playbackFailed(message ?? item.error?.localizedDescription)
+                guard let self, let item else { return }
+                if self.activeDeck?.player.currentItem === item {
+                    self.playbackFailed(message ?? item.error?.localizedDescription)
+                } else if self.outgoingDeck?.player.currentItem === item {
+                    self.stopOutgoingFade(restoreActiveVolume: true)
+                }
             }
         })
         notifications.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -551,25 +1451,24 @@ final class PlayerStore: ObservableObject {
         })
     }
 
-    private func observe(_ item: AVPlayerItem) {
-        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
-            Task { @MainActor [weak self, weak item] in
-                guard let self = self, let item = item, self.player.currentItem === item else { return }
-                if item.status == .failed { self.playbackFailed(item.error?.localizedDescription) }
-            }
-        }
-        itemDurationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self, weak item] _, _ in
-            Task { @MainActor [weak self, weak item] in
-                guard let self = self, let item = item, self.player.currentItem === item else { return }
-                if let value = Self.validDuration(item.duration.seconds) {
-                    self.duration = value
-                    self.updateNowPlaying()
-                }
-            }
-        }
-    }
-
     private func playbackFailed(_ message: String?) {
+        // A server without byte ranges or a full temporary volume should
+        // still allow AVPlayer's direct streaming path.
+        if let track = current, let endpoint = audioEndpoint, let deck = activeDeck,
+           !deck.isDirect,
+           (deck.stream != nil || (deck.player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true) {
+            if deck.stream == nil && isAutomatic(track) { removeOffline(track) }
+            let time = elapsed
+            let play = wantsPlayback
+            stopOutgoingFade(restoreActiveVolume: false)
+            deck.teardown()
+            let fallback = buildDeck(for: track, endpoint: endpoint, direct: true)
+            activeDeck = fallback
+            attachActiveObservers(to: fallback)
+            seek(time)
+            if play { fallback.player.play() }
+            return
+        }
         pause()
         errorMessage = "Ошибка воспроизведения: \(message ?? "аудиофайл недоступен или не поддерживается")"
     }
@@ -581,7 +1480,8 @@ final class PlayerStore: ObservableObject {
             interrupted = true
             resumeAfterInterruption = wantsPlayback
             wantsPlayback = false
-            player.pause()
+            stopOutgoingFade(restoreActiveVolume: true)
+            activeDeck?.player.pause()
             isPlaying = false
             updateNowPlaying()
         case .ended:
@@ -594,7 +1494,52 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    // MARK: Lock screen and remote controls
+    func bindLibrary(_ store: LibraryStore) {
+        library = store
+        librarySubscription = store.$tracks
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateRemoteSaveState()
+            }
+        updateRemoteSaveState()
+    }
+
+    private func isSavedInLibrary(_ track: Track) -> Bool {
+        savingRemoteTrackIDs.contains(track.id) || (library?.track(withID: track.id) != nil)
+    }
+
+    private func updateRemoteSaveState() {
+        let like = MPRemoteCommandCenter.shared().likeCommand
+        like.localizedTitle = "Сохранить"
+        like.localizedShortTitle = "Сохранить"
+        if let track = current {
+            like.isEnabled = true
+            like.isActive = isSavedInLibrary(track)
+        } else {
+            like.isEnabled = false
+            like.isActive = false
+        }
+    }
+
+    private func handleRemoteSave() {
+        guard let track = current, let library else { return }
+        guard !isSavedInLibrary(track) else {
+            // Already saved in the archive; keep the star filled instead of deleting from the Lock Screen.
+            updateRemoteSaveState()
+            return
+        }
+        savingRemoteTrackIDs.insert(track.id)
+        updateRemoteSaveState()
+        Task { [weak self, weak library] in
+            guard let library else { return }
+            await library.save(track)
+            guard let self else { return }
+            self.savingRemoteTrackIDs.remove(track.id)
+            self.updateRemoteSaveState()
+        }
+    }
+
+    // MARK: - Lock Screen & Remote Controls
 
     private func installRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
@@ -614,6 +1559,10 @@ final class PlayerStore: ObservableObject {
         add(center.togglePlayPauseCommand) { $0.toggle() }
         add(center.nextTrackCommand) { $0.next() }
         add(center.previousTrackCommand) { $0.previous() }
+        add(center.likeCommand) { $0.handleRemoteSave() }
+        center.likeCommand.localizedTitle = "Сохранить"
+        center.likeCommand.localizedShortTitle = "Сохранить"
+        center.likeCommand.isActive = false
         center.changePlaybackPositionCommand.isEnabled = true
         let target = center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard self != nil, let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
@@ -625,12 +1574,14 @@ final class PlayerStore: ObservableObject {
     }
 
     private func updateNowPlaying() {
+        updateRemoteSaveState()
         guard let track = current else { return }
+        let rate = activeDeck?.player.rate ?? 0
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: player.rate,
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
@@ -645,6 +1596,11 @@ final class PlayerStore: ObservableObject {
         let local = offlineArtworkURL(for: track)
         let remote = serverURL.flatMap { artworkURL(track, baseURL: $0) }
         guard local != nil || remote != nil else { return }
+        if let cached = ArtworkLoader.cachedImage(local: local, remote: remote, pixels: 1024) {
+            artwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+            updateNowPlaying()
+            return
+        }
         artworkTask = Task { [weak self] in
             guard let image = await ArtworkLoader.image(local: local, remote: remote),
                   !Task.isCancelled, let self, self.itemGeneration == generation else { return }
@@ -653,7 +1609,7 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    // MARK: Persistent offline audio
+    // MARK: - Persistent Offline Audio
 
     private func loadOfflineIndex() {
         let manager = FileManager.default
@@ -673,9 +1629,14 @@ final class PlayerStore: ObservableObject {
                       Self.safeFilename(entry.audioFile, prefix: "audio"),
                       entry.artworkFile.map({ Self.safeFilename($0, prefix: "artwork") }) ?? true,
                       Self.fileSize(folder.appendingPathComponent(entry.audioFile)) > 0 else { continue }
+                if entry.automatic == true {
+                    automaticSizes[entry.id] = Int64(Self.fileSize(folder.appendingPathComponent(entry.audioFile)))
+                    lastUse[entry.id] = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                }
                 offlineEntries[entry.id] = entry
                 offlineArtworkURLs[entry.id] = Self.cachedArtworkURL(entry, folder: folder)
             }
+            trimAutomatic(keeping: nil)
             offlineIDs = Set(offlineEntries.keys)
             updateOfflineTracks()
         } catch {
@@ -697,12 +1658,18 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    private static func prepareDownload(track: Track, source: URL, cover: URL?, stage: URL) async throws -> OfflineEntry {
+    private static func prepareDownload(track: Track, source: URL, cover: URL?, stage: URL, received: (URL, HTTPURLResponse)?) async throws -> OfflineEntry {
         let manager = FileManager.default
         try manager.createDirectory(at: stage, withIntermediateDirectories: true)
-        let (temporary, response) = try await URLSession.shared.download(from: source)
+        let temporary: URL
+        let response: URLResponse
+        if let received {
+            (temporary, response) = received
+        } else {
+            (temporary, response) = try await URLSession.shared.download(from: source)
+            guard Self.goodResponse(response) else { throw OfflineError.badResponse((response as? HTTPURLResponse)?.statusCode) }
+        }
         try Task.checkCancellation()
-        guard Self.goodResponse(response) else { throw OfflineError.badResponse((response as? HTTPURLResponse)?.statusCode) }
         guard Self.fileSize(temporary) > 0 else { throw OfflineError.emptyFile }
         let suffix = Self.audioExtension(response)
         let audioFile = suffix.isEmpty ? "audio" : "audio.\(suffix)"
@@ -713,17 +1680,11 @@ final class PlayerStore: ObservableObject {
         try Task.checkCancellation()
 
         var coverFile: String?
-        if let cover = cover {
+        if let cover, let bytes = await ArtworkLoader.bytes(for: cover, localOnly: received != nil),
+           bytes.count <= 8_000_000 {
             do {
-                var request = URLRequest(url: cover)
-                request.timeoutInterval = 10
-                let (temporaryCover, coverResponse) = try await URLSession.shared.download(for: request)
-                if Self.goodResponse(coverResponse), Self.fileSize(temporaryCover) > 0,
-                   Self.fileSize(temporaryCover) <= 8_000_000,
-                   UIImage(contentsOfFile: temporaryCover.path) != nil {
-                    try manager.moveItem(at: temporaryCover, to: stage.appendingPathComponent("artwork"))
-                    coverFile = "artwork"
-                }
+                try bytes.write(to: stage.appendingPathComponent("artwork"), options: .atomic)
+                coverFile = "artwork"
             } catch { /* Audio remains usable without cover art. */ }
         }
         try Task.checkCancellation()
@@ -796,48 +1757,30 @@ final class PlayerStore: ObservableObject {
         return components.url!
     }
 
-    private func streamURL(_ id: String, endpoint: URL) -> URL {
-        let base = audioURL(id, endpoint: endpoint)
-        guard UserDefaults.standard.bool(forKey: "lostcloud.eq.enabled") else { return base }
-        let text = UserDefaults.standard.string(forKey: "lostcloud.eq.gains") ?? "0,0,0,0,0"
-        let values = text.split(separator: ",").compactMap { Int($0) }
-        guard values.count == 5, values.allSatisfy({ (-12...12).contains($0) }), values.contains(where: { $0 != 0 }),
-              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
-        components.queryItems = [URLQueryItem(name: "eq", value: values.map(String.init).joined(separator: ","))]
-        return components.url ?? base
+    private func streamFailed(_ track: Track, server: URL, endpoint: URL, token: UUID, isPreload: Bool) async {
+        guard serverURL == server else { return }
+        let wasPreloading = preloadStreams.removeValue(forKey: track.id) != nil
+        if wasPreloading {
+            preloadFailedIDs.insert(track.id)
+            resumePreloadWaiters(for: track.id)
+        }
+        if pinnedStreams.removeValue(forKey: track.id) != nil {
+            await save(track, endpoint: endpoint, server: server, received: nil, automaticOverride: false)
+        } else if isPreload && preloadEnabled && !isOffline(track) {
+            // If server lacked HTTP 206 byte ranges during preload, quietly cache via full download.
+            await save(track, endpoint: endpoint, server: server, received: nil, automaticOverride: true)
+        }
     }
 
-    private func scheduleEqualizerReload() {
-        equalizerTask?.cancel()
-        guard let track = current, offlineAudioURL(for: track.id) == nil, let endpoint = audioEndpoint else { return }
-        let source = streamURL(track.id, endpoint: endpoint)
-        let generation = itemGeneration
-        equalizerTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 600_000_000)
-                if source.query != nil {
-                    var request = URLRequest(url: source)
-                    request.httpMethod = "HEAD"
-                    let (_, response) = try await URLSession.shared.data(for: request)
-                    guard Self.goodResponse(response) else { throw OfflineError.badResponse((response as? HTTPURLResponse)?.statusCode) }
-                }
-                try Task.checkCancellation()
-                guard let self = self, self.itemGeneration == generation, self.current?.id == track.id else { return }
-                let position = self.elapsed
-                let shouldPlay = self.wantsPlayback
-                let item = AVPlayerItem(url: source)
-                self.itemStatusObserver = nil
-                self.itemDurationObserver = nil
-                self.player.replaceCurrentItem(with: item)
-                self.observe(item)
-                self.seek(position)
-                if shouldPlay { self.player.play() }
-            } catch is CancellationError {
-            } catch {
-                guard let self = self, self.itemGeneration == generation else { return }
-                self.errorMessage = "Не удалось применить эквалайзер: \(error.localizedDescription)"
-            }
+    private func applyEqualizer() {
+        let defaults = UserDefaults.standard
+        let raw = defaults.string(forKey: "lostcloud.eq.gains") ?? ""
+        let gains = raw.split(separator: ",").compactMap { Int32($0) }
+        guard defaults.bool(forKey: "lostcloud.eq.enabled"), gains.count == 5 else {
+            LCSetEqualizer(0, 0, 0, 0, 0)
+            return
         }
+        LCSetEqualizer(gains[0], gains[1], gains[2], gains[3], gains[4])
     }
 
     private func artworkURL(_ track: Track, baseURL: URL) -> URL? {

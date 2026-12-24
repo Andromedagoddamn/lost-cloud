@@ -1,0 +1,95 @@
+#import "EqualizerBridge.h"
+#import <MediaToolbox/MediaToolbox.h>
+#include <stdatomic.h>
+#include "EqualizerDSP.h"
+
+// One player in the app. A single atomic read gives every render block a
+// consistent preset without locking or touching Swift or Objective-C objects.
+static _Atomic(uint32_t) preset;
+void LCSetEqualizer(int bass, int lowMid, int mid, int highMid, int treble) {
+    const int gains[] = {bass, lowMid, mid, highMid, treble};
+    uint32_t packed = 0;
+    for (int i = 0; i < LCBands; ++i)
+        packed |= (uint32_t)(MAX(-12, MIN(12, gains[i])) + 12) << (5*i);
+    atomic_store(&preset, packed);
+}
+
+typedef struct {
+    LCFilter filter;
+    unsigned bytes;
+} TapState;
+
+static void tapInit(MTAudioProcessingTapRef tap, void *client, void **storage) {
+    *storage = calloc(1, sizeof(TapState));
+}
+static void tapFinalize(MTAudioProcessingTapRef tap) {
+    free(MTAudioProcessingTapGetStorage(tap));
+}
+static void tapPrepare(MTAudioProcessingTapRef tap, CMItemCount frames,
+                       const AudioStreamBasicDescription *format) {
+    TapState *s = MTAudioProcessingTapGetStorage(tap);
+    if (!s) return;
+    memset(s, 0, sizeof(*s));
+    if (format->mFormatID != kAudioFormatLinearPCM || format->mSampleRate < 8000 ||
+        format->mChannelsPerFrame > LCChannels) return;
+    if ((format->mFormatFlags & kAudioFormatFlagIsFloat) && format->mBitsPerChannel == 32)
+        s->bytes = 4;
+    else if ((format->mFormatFlags & kAudioFormatFlagIsSignedInteger) && format->mBitsPerChannel == 16)
+        s->bytes = 2;
+    s->filter.rate = format->mSampleRate;
+    s->filter.setting = UINT32_MAX;
+}
+static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount count,
+                       MTAudioProcessingTapFlags flags, AudioBufferList *buffers,
+                       CMItemCount *written, MTAudioProcessingTapFlags *outFlags) {
+    *written = 0;
+    if (MTAudioProcessingTapGetSourceAudio(tap, count, buffers, outFlags, NULL, written) != noErr) {
+        *written = 0;
+        return;
+    }
+    TapState *s = MTAudioProcessingTapGetStorage(tap);
+    if (!s || !s->bytes || *written <= 0) return;
+    LCFilter *f = &s->filter;
+    if ((flags | *outFlags) & kMTAudioProcessingTapFlag_StartOfStream)
+        memset(f->delay, 0, sizeof(f->delay));
+    LCConfigure(f, atomic_load(&preset));
+    unsigned channels = 0;
+    for (unsigned b = 0; b < buffers->mNumberBuffers; ++b) {
+        AudioBuffer buf = buffers->mBuffers[b];
+        channels += buf.mNumberChannels;
+        if (!buf.mData || channels > LCChannels ||
+            buf.mDataByteSize < *written * buf.mNumberChannels * s->bytes) return;
+    }
+    for (CMItemCount i = 0; i < *written; ++i) {
+        LCStep(f);
+        unsigned channel = 0;
+        for (unsigned b = 0; b < buffers->mNumberBuffers; ++b) {
+            AudioBuffer buf = buffers->mBuffers[b];
+            for (unsigned c = 0; c < buf.mNumberChannels; ++c, ++channel) {
+                size_t j = i * buf.mNumberChannels + c;
+                if (s->bytes == 4) {
+                    float *p = buf.mData;
+                    p[j] = LCSample(f, channel, p[j]);
+                } else {
+                    int16_t *p = buf.mData;
+                    p[j] = (int16_t)lrintf(32767 * LCSample(f, channel, p[j] / 32768.f));
+                }
+            }
+        }
+    }
+}
+
+AVAudioMix *LCMakeAudioMix(AVAssetTrack *track) {
+    MTAudioProcessingTapCallbacks callbacks = {
+        kMTAudioProcessingTapCallbacksVersion_0, NULL, tapInit, tapFinalize, tapPrepare, NULL, tapProcess
+    };
+    MTAudioProcessingTapRef tap = NULL;
+    if (MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
+        kMTAudioProcessingTapCreationFlag_PreEffects, &tap) != noErr) return nil;
+    AVMutableAudioMixInputParameters *input = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
+    input.audioTapProcessor = tap;
+    CFRelease(tap);
+    AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
+    mix.inputParameters = @[input];
+    return mix;
+}

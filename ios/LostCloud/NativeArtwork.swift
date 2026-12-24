@@ -1,25 +1,107 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import CryptoKit
 
-private struct ArtworkBytes {
-    let data: Data
-    let expires: Date
+/// Keep recent images strongly referenced until memory pressure. Active views
+/// also own their image, independently of either cache.
+private final class ArtworkMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (image: UIImage, cost: Int, stamp: UInt64)] = [:]
+    private var bytes = 0
+    private var tick: UInt64 = 0
+    private var warning: NSObjectProtocol?
+
+    init() {
+        warning = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: nil) { [weak self] _ in self?.trim(to: 16 << 20) }
+    }
+    deinit { if let warning { NotificationCenter.default.removeObserver(warning) } }
+
+    func image(_ key: String) -> UIImage? {
+        lock.lock(); defer { lock.unlock() }
+        tick &+= 1
+        entries[key]?.stamp = tick
+        return entries[key]?.image
+    }
+
+    func insert(_ image: UIImage, key: String) {
+        guard let cg = image.cgImage else { return }
+        let cost = cg.bytesPerRow * cg.height
+        lock.lock()
+        tick &+= 1
+        bytes -= entries[key]?.cost ?? 0
+        entries[key] = (image, cost, tick)
+        bytes += cost
+        lock.unlock()
+        trim(to: 96 << 20)
+    }
+
+    private func trim(to limit: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard bytes > limit else { return }
+        for (key, entry) in entries.sorted(by: { $0.value.stamp < $1.value.stamp }) {
+            entries.removeValue(forKey: key)
+            bytes -= entry.cost
+            if bytes <= limit * 9 / 10 { break }
+        }
+    }
 }
 
-private final class CachedArtwork {
-    let image: UIImage
-    let expires: Date
-    init(_ image: UIImage, expires: Date) { self.image = image; self.expires = expires }
+private actor ArtworkDisk {
+    static let shared = ArtworkDisk()
+    private let root: URL
+    private var writes = 0
+
+    init() {
+        var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LostCloudCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        root = folder
+    }
+
+    private func file(_ url: URL) -> URL {
+        let hash = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent(hash)
+    }
+
+    func read(_ url: URL) -> Data? {
+        let path = file(url)
+        guard let bytes = try? Data(contentsOf: path) else { return nil }
+        guard Self.valid(bytes) else { try? FileManager.default.removeItem(at: path); return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+        return bytes
+    }
+
+    static func valid(_ bytes: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0 && CGImageSourceGetStatus(source) == .statusComplete
+    }
+
+    func save(_ bytes: Data, for url: URL) {
+        guard bytes.count <= 8_000_000 else { return }
+        try? bytes.write(to: file(url), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        writes += 1
+        guard writes == 1 || writes % 32 == 0 else { return }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: root,
+            includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles) else { return }
+        let files = urls.map { ($0, try? $0.resourceValues(forKeys: keys)) }
+        var total = files.reduce(0) { $0 + ($1.1?.fileSize ?? 0) }
+        guard total > 512 << 20 else { return }
+        for (url, values) in files.sorted(by: {
+            ($0.1?.contentModificationDate ?? .distantPast) < ($1.1?.contentModificationDate ?? .distantPast)
+        }) {
+            try? FileManager.default.removeItem(at: url)
+            total -= values?.fileSize ?? 0
+            if total <= 448 << 20 { break }
+        }
+    }
 }
 
-private struct DecodedArtwork {
-    let image: UIImage
-    let expires: Date
-}
-
-// One pipeline is shared by track covers and artist avatars. URLCache observes HTTP
-// caching headers; the decoded cache is independently bounded by pixel cost.
 private actor ArtworkPipeline {
     static let shared = ArtworkPipeline()
 
@@ -29,29 +111,19 @@ private actor ArtworkPipeline {
     }
 
     private struct Flight {
-        let task: Task<DecodedArtwork?, Never>
+        let task: Task<UIImage?, Never>
         var users: Set<UUID>
     }
 
-    // NSCache is thread-safe, so views can read cached covers synchronously
-    // when a track changes while the actor performs the actual I/O.
-    nonisolated static let images: NSCache<NSString, CachedArtwork> = {
-        let cache = NSCache<NSString, CachedArtwork>()
-        cache.totalCostLimit = 80 * 1024 * 1024
-        cache.countLimit = 700
-        return cache
-    }()
+    nonisolated private static let images = ArtworkMemory()
 
-    nonisolated private static func key(for url: URL, pixels: Int) -> NSString {
-        "\(pixels):\(url.absoluteString)" as NSString
+    nonisolated private static func key(for url: URL, pixels: Int) -> String {
+        "\(pixels):\(url.absoluteString)"
     }
 
     nonisolated static func cached(for url: URL, pixels: Int) -> UIImage? {
-        func fresh(_ size: Int) -> UIImage? {
-            guard let item = images.object(forKey: key(for: url, pixels: size)), item.expires > Date() else { return nil }
-            return item.image
-        }
-        return fresh(pixels) ?? (pixels < 1024 ? fresh(1024) : nil)
+        images.image(key(for: url, pixels: pixels)) ??
+            (pixels < 1024 ? images.image(key(for: url, pixels: 1024)) : nil)
     }
     private var flights: [Variant: Flight] = [:]
 
@@ -60,7 +132,7 @@ private actor ArtworkPipeline {
         if let image = Self.cached(for: url, pixels: pixels) { return image }
         let variant = Variant(url: url, pixels: pixels)
         let user = UUID()
-        let task: Task<DecodedArtwork?, Never>
+        let task: Task<UIImage?, Never>
         if var flight = flights[variant] {
             flight.users.insert(user)
             flights[variant] = flight
@@ -68,8 +140,8 @@ private actor ArtworkPipeline {
         } else {
             task = Task.detached(priority: .utility) {
                 guard let bytes = await ArtworkDataPipeline.shared.data(for: url), !Task.isCancelled,
-                      let image = Self.decode(bytes.data, pixels: pixels) else { return nil }
-                return DecodedArtwork(image: image, expires: bytes.expires)
+                      let image = Self.decode(bytes, pixels: pixels) else { return nil }
+                return image
             }
             flights[variant] = Flight(task: task, users: [user])
         }
@@ -77,16 +149,16 @@ private actor ArtworkPipeline {
             let image = await task.value
             let cancelled = Task.isCancelled
             finish(variant: variant, user: user, image: image, cancelled: cancelled)
-            return cancelled ? nil : image?.image
+            return cancelled ? nil : image
         }, onCancel: {
             Task { await self.finish(variant: variant, user: user, image: nil, cancelled: true) }
         })
     }
 
-    private func finish(variant: Variant, user: UUID, image: DecodedArtwork?, cancelled: Bool) {
+    private func finish(variant: Variant, user: UUID, image: UIImage?, cancelled: Bool) {
         guard var flight = flights[variant], flight.users.remove(user) != nil else { return }
-        if !cancelled, let image = image, image.expires > Date(), let cg = image.image.cgImage {
-            Self.images.setObject(CachedArtwork(image.image, expires: image.expires), forKey: Self.key(for: variant.url, pixels: variant.pixels), cost: cg.bytesPerRow * cg.height)
+        if !cancelled, let image = image {
+            Self.images.insert(image, key: Self.key(for: variant.url, pixels: variant.pixels))
         }
         if flight.users.isEmpty {
             if cancelled { flight.task.cancel() }
@@ -113,15 +185,12 @@ private actor ArtworkPipeline {
 private actor ArtworkDataPipeline {
     static let shared = ArtworkDataPipeline()
     private struct Flight {
-        let task: Task<ArtworkBytes?, Never>
+        let task: Task<Data?, Never>
         var users: Set<UUID>
     }
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
-        config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024,
-                                   diskCapacity: 100 * 1024 * 1024,
-                                   diskPath: "LostCloudArtwork")
-        config.requestCachePolicy = .useProtocolCachePolicy
+        config.urlCache = nil
         config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
@@ -129,10 +198,10 @@ private actor ArtworkDataPipeline {
     }()
     private var flights: [URL: Flight] = [:]
 
-    func data(for url: URL) async -> ArtworkBytes? {
+    func data(for url: URL) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let user = UUID()
-        let task: Task<ArtworkBytes?, Never>
+        let task: Task<Data?, Never>
         if var flight = flights[url] {
             flight.users.insert(user)
             flights[url] = flight
@@ -160,13 +229,14 @@ private actor ArtworkDataPipeline {
         } else { flights[url] = flight }
     }
 
-    private static func load(_ url: URL, session: URLSession) async -> ArtworkBytes? {
+    private static func load(_ url: URL, session: URLSession) async -> Data? {
         if url.isFileURL {
             guard let data = try? Data(contentsOf: url), !Task.isCancelled else { return nil }
-            return ArtworkBytes(data: data, expires: .distantFuture)
+            return data
         }
         guard url.scheme == "http" || url.scheme == "https" else { return nil }
-        let request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy)
+        if let bytes = await ArtworkDisk.shared.read(url) { return bytes }
+        let request = URLRequest(url: url)
         for attempt in 0..<3 {
             guard !Task.isCancelled else { return nil }
             do {
@@ -174,17 +244,9 @@ private actor ArtworkDataPipeline {
                 guard let response = response as? HTTPURLResponse else { return nil }
                 if (200..<300).contains(response.statusCode) {
                     guard !Task.isCancelled else { return nil }
-                    guard CGImageSourceCreateWithData(data as CFData, nil) != nil else { return nil }
-                    let directives = (response.value(forHTTPHeaderField: "Cache-Control") ?? "").lowercased()
-                    let noCache = directives.contains("no-store") || directives.contains("no-cache")
-                    let maxAge = directives.split(separator: ",").compactMap { part -> TimeInterval? in
-                        let pieces = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
-                        guard pieces.count == 2, pieces[0] == "max-age" else { return nil }
-                        return TimeInterval(pieces[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")))
-                    }.first
-                    let age = TimeInterval(response.value(forHTTPHeaderField: "Age") ?? "0") ?? 0
-                    let lifetime = noCache ? 0 : max(0, min(300, (maxAge ?? 60) - age))
-                    return ArtworkBytes(data: data, expires: Date().addingTimeInterval(lifetime))
+                    guard ArtworkDisk.valid(data) else { return nil }
+                    await ArtworkDisk.shared.save(data, for: url)
+                    return data
                 }
                 // Retry only transient responses; never cache a failure.
                 guard response.statusCode == 408 || response.statusCode == 429 ||
@@ -330,9 +392,30 @@ enum ArtworkPrefetch {
 
 /// Artwork for the system Now Playing display shares downloads and decoding with the UI.
 enum ArtworkLoader {
-    static func image(local: URL?, remote: URL?) async -> UIImage? {
-        if let local, let image = await ArtworkPipeline.shared.image(for: local, pixels: 1024) { return image }
+    static func bytes(for url: URL, localOnly: Bool) async -> Data? {
+        if localOnly { return await ArtworkDisk.shared.read(url) }
+        return await ArtworkDataPipeline.shared.data(for: url)
+    }
+
+    static func urls(for track: Track, library: LibraryStore, player: PlayerStore) -> (local: URL?, remote: URL?) {
+        let currentArtwork = library.track(withID: track.id)?.artworkURL ?? track.artworkURL
+        let remote: URL? = currentArtwork.flatMap { value in
+            guard !value.isEmpty else { return nil }
+            if let url = URL(string: value), url.scheme != nil { return url }
+            return URL(string: value, relativeTo: library.serverURL)?.absoluteURL
+        }
+        return (player.offlineArtworkURL(for: track), remote)
+    }
+
+    static func cachedImage(local: URL?, remote: URL?, pixels: Int = 192) -> UIImage? {
+        if let local, let image = ArtworkPipeline.cached(for: local, pixels: pixels) { return image }
+        if let remote, let image = ArtworkPipeline.cached(for: remote, pixels: pixels) { return image }
+        return nil
+    }
+
+    static func image(local: URL?, remote: URL?, pixels: Int = 1024) async -> UIImage? {
+        if let local, let image = await ArtworkPipeline.shared.image(for: local, pixels: pixels) { return image }
         guard !Task.isCancelled, let remote else { return nil }
-        return await ArtworkPipeline.shared.image(for: remote, pixels: 1024)
+        return await ArtworkPipeline.shared.image(for: remote, pixels: pixels)
     }
 }
