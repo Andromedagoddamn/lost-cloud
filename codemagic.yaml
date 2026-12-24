@@ -9,6 +9,9 @@ workflows:
       - name: Build native iOS app
         script: |
           set -euo pipefail
+          if [ -n "${LOSTCLOUD_SERVER:-}" ]; then
+            /usr/bin/plutil -replace LostCloudServer -string "$LOSTCLOUD_SERVER" ios/LostCloud/Info.plist
+          fi
           xcodebuild -project ios/LostCloud.xcodeproj -scheme LostCloud \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$CM_BUILD_DIR/build" CODE_SIGNING_ALLOWED=NO build
@@ -18,6 +21,11 @@ workflows:
           mkdir -p "$CM_BUILD_DIR/artifacts/Payload"
           cp -R "$CM_BUILD_DIR/build/Build/Products/Release-iphoneos/LostCloud.app" "$CM_BUILD_DIR/artifacts/Payload/"
           cd "$CM_BUILD_DIR/artifacts"
-          zip -qry LostCloud-unsigned.ipa Payload
+          plist=Payload/LostCloud.app/Info.plist
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+          [[ "$version" =~ ^2\.([0-9]+)$ ]] && [[ "$build" == "$((10#${BASH_REMATCH[1]} + 17))" ]] || exit 1
+          echo "LostCloud $version ($build)"
+          zip -qry "LostCloud-native-$version-unsigned.ipa" Payload
     artifacts:
       - artifacts/*.ipa

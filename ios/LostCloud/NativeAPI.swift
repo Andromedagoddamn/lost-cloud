@@ -251,7 +251,8 @@ final class LibraryStore: ObservableObject {
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.addressKey)
-        serverURL = saved.flatMap(Self.parseServer) ?? Self.defaultServer
+        let preset = Bundle.main.object(forInfoDictionaryKey: "LostCloudServer") as? String
+        serverURL = saved.flatMap(Self.parseServer) ?? preset.flatMap(Self.parseServer) ?? Self.defaultServer
         loadCachedCatalog()
     }
 
