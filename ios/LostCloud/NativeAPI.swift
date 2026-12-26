@@ -105,6 +105,10 @@ private final class NativeRedirectDelegate: NSObject, URLSessionTaskDelegate, @u
     }
 }
 
+enum ArchiveState: Equatable {
+    case idle, saving, saved, failed
+}
+
 @MainActor
 final class LibraryStore: ObservableObject {
     private static let addressKey = "lostcloud.serverAddress"
@@ -125,6 +129,41 @@ final class LibraryStore: ObservableObject {
     }
 
     func track(withID id: String) -> Track? { tracksByID[id] }
+    weak var feedback: AppFeedback?
+    @Published private var archiveStates: [String: ArchiveState] = [:]
+    @Published private(set) var recentTracks: [Track] = []
+    private var recentKey: String { "lostcloud.recent." + serverURL.absoluteString }
+
+    private func loadRecentTracks() {
+        let data = UserDefaults.standard.data(forKey: recentKey) ?? Data()
+        recentTracks = (try? JSONDecoder().decode([Track].self, from: data)) ?? []
+    }
+
+    private func persistRecentTracks() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(recentTracks), forKey: recentKey)
+    }
+
+    func recordRecent(_ track: Track) {
+        guard recentTracks.first?.id != track.id else { return }
+        recentTracks = [track] + Array(recentTracks.filter { $0.id != track.id }.prefix(9))
+        persistRecentTracks()
+    }
+
+    func clearRecentTracks() {
+        recentTracks = []
+        UserDefaults.standard.removeObject(forKey: recentKey)
+    }
+
+    func removeRecentTrack(_ track: Track) {
+        recentTracks.removeAll { $0.id == track.id }
+        persistRecentTracks()
+    }
+
+    func archiveState(_ track: Track) -> ArchiveState {
+        if let state = archiveStates[track.id] { return state }
+        return tracksByID[track.id] != nil || track.inLibrary == true ? .saved : .idle
+    }
+
     @Published var status: ServerStatus?
     @Published var errorMessage: String?
     @Published var isLoading = false
@@ -133,7 +172,10 @@ final class LibraryStore: ObservableObject {
             guard serverURL != oldValue else { return }
             serverGeneration &+= 1
             latestRefresh &+= 1
+            startingSync = false
             activeOperations = 0
+            archiveStates = [:]
+            loadRecentTracks()
             tracks = []
             snapshotETag = nil
             loadCachedCatalog()
@@ -153,6 +195,7 @@ final class LibraryStore: ObservableObject {
         let saved = UserDefaults.standard.string(forKey: Self.addressKey)
         let preset = Bundle.main.object(forInfoDictionaryKey: "LostCloudServer") as? String
         serverURL = saved.flatMap(Self.parseServer) ?? preset.flatMap(Self.parseServer) ?? Self.defaultServer
+        loadRecentTracks()
         let cached = Self.readCache(for: serverURL)
         if !cached.tracks.isEmpty {
             tracks = cached.tracks
@@ -216,7 +259,8 @@ final class LibraryStore: ObservableObject {
 
     /// Refreshes status and the complete library independently, preserving the last
     /// successful value for either part if the corresponding request fails.
-    func refresh() async {
+    @discardableResult
+    func refresh() async -> Bool {
         let generation = serverGeneration
         latestRefresh &+= 1
         let refreshID = latestRefresh
@@ -227,16 +271,16 @@ final class LibraryStore: ObservableObject {
 
         do {
             let next: ServerStatus = try await request("/api/status")
-            guard isCurrentRefresh(generation, refreshID) else { return }
+            guard isCurrentRefresh(generation, refreshID) else { return false }
             status = next
         } catch {
-            guard isCurrentRefresh(generation, refreshID), !isCancellation(error) else { return }
+            guard isCurrentRefresh(generation, refreshID), !isCancellation(error) else { return false }
             failures.append("Статус: \(error.localizedDescription)")
         }
 
         do {
             if let fetched = try await loadLibrary(generation: generation, refreshID: refreshID) {
-                guard isCurrentRefresh(generation, refreshID), !Task.isCancelled else { return }
+                guard isCurrentRefresh(generation, refreshID), !Task.isCancelled else { return false }
                 tracks = fetched.tracks
                 snapshotETag = fetched.etag
                 let origin = serverURL
@@ -245,25 +289,98 @@ final class LibraryStore: ObservableObject {
                 Task { await writer.write(fetched.tracks, etag: etag, for: origin, revision: refreshID) }
             }
         } catch {
-            guard isCurrentRefresh(generation, refreshID), !isCancellation(error) else { return }
+            guard isCurrentRefresh(generation, refreshID), !isCancellation(error) else { return false }
             failures.append("Коллекция: \(error.localizedDescription)")
         }
-        guard isCurrentRefresh(generation, refreshID), !Task.isCancelled else { return }
+        guard isCurrentRefresh(generation, refreshID), !Task.isCancelled else { return false }
         errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
+        return failures.isEmpty
     }
+
+    private var startingSync = false
 
     /// Starts a server-side sync; the server completes it asynchronously.
     func sync() async {
+        guard !startingSync, status?.syncRunning != true else { return }
+        let generation = serverGeneration
+        startingSync = true
+        defer { if generation == serverGeneration { startingSync = false } }
         await mutate(path: "/api/sync", method: "POST")
     }
 
     func delete(_ track: Track) async {
-        await mutateTrack(track, prefix: "/api/tracks/", method: "DELETE")
+        _ = await deleteBatch([track])
     }
 
-    /// Saves an already indexed search/artist track to the server library.
+    // Only refresh once, even when some requests fail. Never retry a deletion implicitly.
+    func deleteBatch(_ tracks: [Track]) async -> [Track] {
+        let generation = serverGeneration
+        guard !tracks.isEmpty else { return [] }
+        guard !startingSync, status?.syncRunning != true else {
+            errorMessage = "Дождитесь завершения синхронизации перед удалением."
+            return tracks
+        }
+        var failed: [Track] = []
+        var lastFailure: String?
+        for (index, track) in tracks.enumerated() {
+            guard generation == serverGeneration else { return [] }
+            guard !Task.isCancelled else { return failed + Array(tracks[index...]) }
+            do {
+                let id = try encodedID(track)
+                let _: Acknowledgement = try await request("/api/tracks/" + id, method: "DELETE")
+                guard generation == serverGeneration else { return [] }
+                archiveStates[track.id] = ArchiveState.idle
+            } catch {
+                failed.append(track)
+                lastFailure = error.localizedDescription
+            }
+        }
+        guard generation == serverGeneration else { return [] }
+        await refresh()
+        guard generation == serverGeneration else { return [] }
+        if let lastFailure {
+            errorMessage = "Не удалось удалить: \(failed.count). \(lastFailure)"
+        }
+        return failed
+    }
+
     func save(_ track: Track) async {
-        await mutateTrack(track, prefix: "/api/library/tracks/", method: "PUT")
+        let generation = serverGeneration
+        let state = archiveState(track)
+        guard state != .saving, state != .saved else { return }
+        archiveStates[track.id] = .saving
+        do {
+            let id = try encodedID(track)
+            let _: Acknowledgement = try await request("/api/library/tracks/" + id, method: "PUT")
+        } catch {
+            guard generation == serverGeneration else { return }
+            if isCancellation(error) {
+                archiveStates[track.id] = .idle
+                return
+            }
+            archiveStates[track.id] = .failed
+            errorMessage = error.localizedDescription
+            feedback?.show("Не удалось добавить в архив", action: "Повторить") { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.serverGeneration == generation else { return }
+                    await self.save(track)
+                }
+            }
+            return
+        }
+        guard generation == serverGeneration else { return }
+        archiveStates[track.id] = .saved
+        feedback?.show("Добавлено в архив")
+        let refreshed = await refresh()
+        guard generation == serverGeneration else { return }
+        if !refreshed {
+            feedback?.show("Сохранено. Не удалось обновить медиатеку", action: "Обновить") { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.serverGeneration == generation else { return }
+                    await self.refresh()
+                }
+            }
+        }
     }
 
     private struct CatalogPage: Decodable {
@@ -394,14 +511,13 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private func mutateTrack(_ track: Track, prefix: String, method: String) async {
+    private func encodedID(_ track: Track) throws -> String {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard !track.id.isEmpty, track.id != ".", track.id != "..",
               let encoded = track.id.addingPercentEncoding(withAllowedCharacters: allowed) else {
-            errorMessage = NativeAPIError.invalidTrackID.localizedDescription
-            return
+            throw NativeAPIError.invalidTrackID
         }
-        await mutate(path: prefix + encoded, method: method)
+        return encoded
     }
 
     private func mutate(path: String, method: String) async {

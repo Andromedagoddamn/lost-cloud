@@ -198,15 +198,35 @@ def probe(track, token):
         return "unknown"
 
 
-def artwork(url, ident, artwork_dir):
+def _valid_soundcloud_url(url):
     if not isinstance(url, str):
-        return None
+        return False
     parsed = urlparse(url)
-    if (
-        parsed.scheme != "https"
-        or not parsed.hostname
-        or not (parsed.hostname == "sndcdn.com" or parsed.hostname.endswith(".sndcdn.com"))
-    ):
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in ("soundcloud.com", "www.soundcloud.com")
+        and not parsed.username
+        and not parsed.password
+        and parsed.port is None
+    )
+
+
+def _valid_sndcdn_url(url):
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and (parsed.hostname == "sndcdn.com" or parsed.hostname.endswith(".sndcdn.com"))
+        and not parsed.username
+        and not parsed.password
+        and parsed.port is None
+    )
+
+
+def artwork(url, ident, artwork_dir):
+    if not _valid_sndcdn_url(url):
         return None
 
     # Do not follow redirects to other origins.
@@ -231,6 +251,47 @@ def artwork(url, ident, artwork_dir):
         return None
 
 
+def _fetch_artist_tracks(ie, ident, logger):
+    user = ie._call_api(ie._API_V2_BASE + 'users/' + ident, ident, headers=ie._HEADERS)
+    if not isinstance(user, dict):
+        raise ProviderError('Не удалось загрузить профиль исполнителя.')
+    url = ie._API_V2_BASE + f'users/{ident}/tracks'
+    query = {'limit': 200, 'linked_partitioning': '1', 'offset': 0}
+    tracks = []
+    while url:
+        page = ie._call_api(url, ident, query=query, headers=ie._HEADERS)
+        if not isinstance(page, dict):
+            break
+        for item in page.get('collection') or []:
+            if not isinstance(item, dict):
+                continue
+            track_id = str(item.get('id', ''))
+            permalink = item.get('permalink_url')
+            if not track_id.isdigit() or not _valid_soundcloud_url(permalink):
+                continue
+            tracks.append({
+                'id': track_id,
+                'title': item.get('title') or 'Без названия',
+                'artist': user.get('username') or 'Неизвестный исполнитель',
+                'duration': (item.get('duration') or 0) / 1000,
+                'artwork_url': item.get('artwork_url') or user.get('avatar_url'),
+                'permalink_url': permalink,
+                'released_at': unified_timestamp(item.get('release_date')) or unified_timestamp(item.get('published_at')) or unified_timestamp(item.get('created_at')),
+            })
+        url = page.get('next_href')
+        query = {}
+    logger.check_token()
+    tracks.sort(key=lambda item: item['released_at'] or 0, reverse=True)
+    avatar = user.get('avatar_url')
+    permalink = user.get('permalink_url')
+    return {
+        'id': ident,
+        'name': user.get('username') or 'Неизвестный исполнитель',
+        'avatar_url': avatar if _valid_sndcdn_url(avatar) else None,
+        'permalink_url': permalink if _valid_soundcloud_url(permalink) else None,
+    }, tracks
+
+
 def artist_tracks(track_url, token):
     """Resolve the track's uploader and list their public tracks, newest first."""
     opts, logger = options(token)
@@ -243,33 +304,20 @@ def artist_tracks(track_url, token):
         ident = str(user.get('id', ''))
         if not ident.isdigit():
             raise ProviderError('Не удалось определить исполнителя трека.')
-        user = ie._call_api(ie._API_V2_BASE + 'users/' + ident, ident, headers=ie._HEADERS)
-        url = ie._API_V2_BASE + f'users/{ident}/tracks'
-        query = {'limit': 200, 'linked_partitioning': '1', 'offset': 0}
-        tracks = []
-        while url:
-            page = ie._call_api(url, ident, query=query, headers=ie._HEADERS)
-            for item in page.get('collection') or []:
-                track_id = str(item.get('id', ''))
-                if not track_id.isdigit() or not item.get('permalink_url'):
-                    continue
-                tracks.append({
-                    'id': track_id,
-                    'title': item.get('title') or 'Без названия',
-                    'artist': user.get('username') or 'Неизвестный исполнитель',
-                    'duration': (item.get('duration') or 0) / 1000,
-                    'artwork_url': item.get('artwork_url') or user.get('avatar_url'),
-                    'permalink_url': item['permalink_url'],
-                    'released_at': unified_timestamp(item.get('release_date')) or unified_timestamp(item.get('published_at')) or unified_timestamp(item.get('created_at')),
-                })
-            url = page.get('next_href')
-            query = {}
-        logger.check_token()
-        tracks.sort(key=lambda item: item['released_at'] or 0, reverse=True)
-        return {
-            'id': ident, 'name': user.get('username') or 'Неизвестный исполнитель',
-            'avatar_url': user.get('avatar_url'), 'permalink_url': user.get('permalink_url'),
-        }, tracks
+        return _fetch_artist_tracks(ie, ident, logger)
+
+
+def artist_tracks_by_id(artist_id, token):
+    """Load a public SoundCloud artist profile and tracks by numeric user ID."""
+    ident = str(artist_id)
+    if not ident.isdigit():
+        raise ProviderError('Некорректный идентификатор исполнителя.')
+    opts, logger = options(token)
+    with YoutubeDL(opts) as ydl:
+        ie = SoundcloudUserIE(ydl)
+        ie._HEADERS = {}
+        ie.initialize()
+        return _fetch_artist_tracks(ie, ident, logger)
 
 
 def like_track(track_id, token, cookie=None):
@@ -334,10 +382,7 @@ def search_tracks(query, offset, limit):
             continue
         ident = str(item.get('id', ''))
         url = item.get('permalink_url')
-        if not ident.isdigit() or not isinstance(url, str):
-            continue
-        parsed = urlparse(url)
-        if parsed.scheme != 'https' or parsed.hostname not in ('soundcloud.com', 'www.soundcloud.com') or parsed.username or parsed.password or parsed.port:
+        if not ident.isdigit() or not _valid_soundcloud_url(url):
             continue
         user = item.get('user') if isinstance(item.get('user'), dict) else {}
         duration = item.get('duration')
@@ -347,4 +392,47 @@ def search_tracks(query, offset, limit):
                       'artwork_url': item.get('artwork_url') or user.get('avatar_url'),
                       'permalink_url': url,
                       'released_at': unified_timestamp(item.get('release_date')) or unified_timestamp(item.get('published_at')) or unified_timestamp(item.get('created_at'))})
+    return items, bool(page.get('next_href'))
+
+
+def search_artists(query, offset, limit):
+    """Search public artist profiles using a fixed SoundCloud API endpoint."""
+    opts, logger = options(None)
+    with YoutubeDL(opts) as ydl:
+        ie = SoundcloudUserIE(ydl)
+        ie._HEADERS = {}
+        ie.initialize()
+        page = ie._call_api(
+            ie._API_V2_BASE + 'search/users',
+            'search',
+            query={
+                'q': query,
+                'offset': offset,
+                'limit': limit,
+                'linked_partitioning': '1',
+            },
+            headers=ie._HEADERS,
+        )
+        logger.check_token()
+    if not isinstance(page, dict) or not isinstance(page.get('collection'), list):
+        raise ProviderError('Некорректный ответ SoundCloud.')
+    items = []
+    for item in page['collection']:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get('id', ''))
+        url = item.get('permalink_url')
+        if not ident.isdigit() or not _valid_soundcloud_url(url):
+            continue
+        avatar = item.get('avatar_url')
+        track_count = item.get('track_count')
+        followers_count = item.get('followers_count')
+        items.append({
+            'id': ident,
+            'name': item.get('username') or 'Неизвестный исполнитель',
+            'avatar_url': avatar if _valid_sndcdn_url(avatar) else None,
+            'permalink_url': url,
+            'track_count': track_count if isinstance(track_count, int) and not isinstance(track_count, bool) and track_count >= 0 else None,
+            'followers_count': followers_count if isinstance(followers_count, int) and not isinstance(followers_count, bool) and followers_count >= 0 else None,
+        })
     return items, bool(page.get('next_href'))

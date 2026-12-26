@@ -479,9 +479,17 @@ enum ArtworkLoader {
         return nil
     }
 
-    static func image(local: URL?, remote: URL?, pixels: Int = 1024) async -> UIImage? {
-        if let local, let image = await ArtworkPipeline.shared.image(for: local, pixels: pixels) { return image }
+    /// Returns any decoded variant already in RAM (preferring the requested size, falling back to 192 px)
+    /// so off-main consumers such as ArtworkPalette avoid redundant downloads or decodes.
+    static func bestCachedImage(local: URL?, remote: URL?, pixels: Int = 192) -> UIImage? {
+        if let local, let image = ArtworkPipeline.cachedBestAvailable(for: local, pixels: pixels) { return image }
+        if let remote, let image = ArtworkPipeline.cachedBestAvailable(for: remote, pixels: pixels) { return image }
+        return nil
+    }
+
+    static func image(local: URL?, remote: URL?, pixels: Int = 1024, priority: TaskPriority = .userInitiated) async -> UIImage? {
+        if let local, let image = await ArtworkPipeline.shared.image(for: local, pixels: pixels, priority: priority) { return image }
         guard !Task.isCancelled, let remote else { return nil }
-        return await ArtworkPipeline.shared.image(for: remote, pixels: pixels)
+        return await ArtworkPipeline.shared.image(for: remote, pixels: pixels, priority: priority)
     }
 }

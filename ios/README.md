@@ -69,6 +69,8 @@ swiftc LostCloud/AudioRanges.swift Tests/AudioRangesTests.swift -o /tmp/lc-range
 swiftc LostCloud/LyricsModel.swift Tests/LyricsTests.swift -o /tmp/lc-lyrics && /tmp/lc-lyrics
 swiftc LostCloud/PlaybackPlanner.swift Tests/PlaybackPlannerTests.swift -o /tmp/lc-planner && /tmp/lc-planner
 swiftc LostCloud/LiquidMotion.swift Tests/LiquidMotionTests.swift -o /tmp/lc-liquid && /tmp/lc-liquid
+swiftc LostCloud/TabTransition.swift Tests/TabTransitionTests.swift -o /tmp/lc-tabs && /tmp/lc-tabs
+swiftc LostCloud/PlayerMarqueeText.swift Tests/PlayerLayoutTests.swift -o /tmp/lc-player-layout && /tmp/lc-player-layout
 swiftc LostCloud/EqualizerSettings.swift Tests/EqualizerSettingsTests.swift -o /tmp/lc-settings && /tmp/lc-settings
 cc -std=c11 -O2 Tests/PlaybackLevelTests.c -lm -o /tmp/lc-level && /tmp/lc-level
 cc -std=c11 -O2 Tests/EqualizerTests.c -lm -o /tmp/lc-eq && /tmp/lc-eq

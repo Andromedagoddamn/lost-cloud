@@ -1,4 +1,4 @@
-"""Persist playback events and aggregate listening history by UTC date."""
+"""Persist playback events and aggregate listening history by time zone."""
 
 import re
 from datetime import datetime, timezone
@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from ..listening import listening_statistics
+from ..listening import listening_statistics, parse_month, parse_timezone
 
 Identifier = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
 
@@ -73,13 +73,32 @@ def listening_routes(archive, reads):
         return {"event_id": body.event_id, "created": bool(inserted)}
 
     @router.get("/statistics")
-    def statistics(days: Literal["7", "30", "90", "all"] = "30"):
-        today = datetime.now(timezone.utc).date()
+    def statistics(
+        days: Literal["7", "30", "90", "all"] | None = None,
+        month: str | None = None,
+        tz: str = "UTC",
+    ):
+        if days is not None and month is not None:
+            raise HTTPException(422, "Нельзя одновременно указывать days и month.")
+        try:
+            tzinfo = parse_timezone(tz)
+        except ValueError as exc:
+            raise HTTPException(422, "Некорректный часовой пояс.") from exc
+        if month is not None:
+            try:
+                parse_month(month)
+            except ValueError as exc:
+                raise HTTPException(422, "Некорректный формат месяца.") from exc
+            resolved_days = None
+        else:
+            resolved_days = days or "30"
+
+        today = datetime.now(timezone.utc).astimezone(tzinfo).date()
 
         def build():
             with archive.connect() as con:
-                return listening_statistics(con, days, today)
+                return listening_statistics(con, resolved_days, today, month=month, tz=tz)
 
-        return reads.json(("listening", days, today), build)
+        return reads.json(("listening", resolved_days, month, tz, today), build)
 
     return router

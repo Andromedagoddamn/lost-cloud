@@ -42,6 +42,25 @@ def search_routes(archive, service, media):
         except Exception as exc:
             raise HTTPException(502, 'Не удалось выполнить поиск SoundCloud.') from exc
 
+    @router.get('/api/search/artists')
+    def search_artists(q: str = Query(..., min_length=1, max_length=200),
+                       offset: int = Query(0, ge=0, le=100000),
+                       limit: int = Query(20, ge=1, le=200)):
+        q = q.strip()
+        if not q:
+            raise HTTPException(422, 'Некорректные данные запроса.')
+        search_fn = getattr(service.provider, 'search_artists', None)
+        if search_fn is None:
+            raise HTTPException(501, 'Поиск исполнителей не поддерживается.')
+        try:
+            items, has_next = search_fn(q, offset, limit)
+            return {
+                'items': items,
+                'next_offset': offset + limit if has_next and offset + limit <= 100000 else None,
+            }
+        except Exception as exc:
+            raise HTTPException(502, 'Не удалось выполнить поиск исполнителей SoundCloud.') from exc
+
     @router.put('/api/library/tracks/{track_id}')
     def save_track(track_id: str):
         with archive.connect() as con:
