@@ -127,6 +127,14 @@ private func testSequentialQueueLookahead() {
 }
 
 private func testShuffleLookaheadAndCycleWrap() {
+    var buffered = [2, 0, 1, 0, 2, 1, 2]
+    QueuePlanner.ensureShuffleLookahead(currentIndex: 1, queueCount: 3, repeatMode: .off,
+                                       history: [0, 1], position: 1, remaining: &buffered)
+    check(buffered == [2], "Turning off repeat removes future cycles, keeps unfinished cycle")
+    var single = [0, 0, 0]
+    QueuePlanner.ensureShuffleLookahead(currentIndex: 0, queueCount: 1, repeatMode: .off,
+                                       history: [0], position: 0, remaining: &single)
+    check(single.isEmpty, "A single track stops after disabling repeat")
     // Verify shuffle lookahead across repeat-all boundary never repeats back-to-back
     for _ in 0..<40 {
         let history = [2]
@@ -181,6 +189,9 @@ private func testQueueSessionSnapshotPersistence() {
     check(restored.shuffleHistory == [0, 2, 4] && restored.shufflePosition == 1, "Shuffle history and position preserved")
     check(restored.shuffleRemaining.suffix(2) == [1, 3], "Existing shuffle remaining order preserved")
 
+    let advanced = original.sanitized(preferredIndex: 3)
+    check(advanced?.queueIndex == 3 && advanced?.shuffleHistory.first == 3, "Latest checkpoint wins over old queue index")
+
     // Corrupted out-of-range index should safely repair instead of crashing
     let corrupted = QueueSessionSnapshot(
         server: "https://example.test",
@@ -214,9 +225,28 @@ private func testQueueSessionSnapshotPersistence() {
     check(empty.sanitized() == nil, "Empty queue snapshot must be rejected")
 }
 
+private func testPlayerGestures() {
+    for expanded in [false, true] {
+        let metrics = PlayerDragMetrics(expanded: expanded, allowsPaging: true, pageWidth: 390, verticalDistance: 400)
+        func outcome(_ x: CGFloat, _ y: CGFloat) -> PlayerDragMetrics.Outcome {
+            let delta = CGSize(width: x, height: y)
+            return metrics.outcome(translation: delta, predicted: delta)
+        }
+        let direction: CGFloat = expanded ? 1 : -1
+        check(outcome(0, direction * 500) == .toggle, "Full drag past endpoint")
+        check(outcome(0, -direction * 500) == .restore, "Wrong vertical direction")
+        check(outcome(-140, 10) == .page(forward: true), "Swipe left")
+        check(outcome(140, -10) == .page(forward: false), "Swipe right")
+        check(outcome(0, 0) == .restore, "Return to touch origin")
+        check(metrics.outcome(translation: CGSize(width: 5, height: 0),
+                              predicted: CGSize(width: 500, height: 0)) == .restore, "Tap jitter")
+    }
+}
+
 @main
 struct PlaybackPlannerTestsMain {
     static func main() {
+        testPlayerGestures()
         testCrossfadeMath()
         testCrossfadeEntry()
         testSequentialQueueLookahead()

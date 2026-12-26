@@ -13,6 +13,7 @@ struct PlayerTransition: View {
     @State private var progress: CGFloat = 0
     @GestureState private var dragTouchActive = false
     @State private var dragStart: CGFloat?
+    @State private var dragTrackID: String?
     @State private var artistTrack: Track?
     @State private var haptics = PlayerTransitionHaptics()
     @State private var dragHapticsActive = false
@@ -54,6 +55,9 @@ struct PlayerTransition: View {
                     height: miniFrame.height
                 )
                 let p = min(1, max(0, progress))
+                // Keep the initiating gesture mounted until release, even at the opposite endpoint.
+                let draggingMini = dragStart == 0
+                let draggingExpanded = dragStart == 1
                 let wide = size.width > 560 && size.width > size.height * 1.15
                 let artSize = wide ? max(80, min(380, size.height - 84, size.width * 0.38)) : max(80, min(340, size.width - 56, size.height - 360))
                 let detailWidth = wide ? min(400, size.width * 0.44) : min(520, size.width - 50)
@@ -98,7 +102,7 @@ struct PlayerTransition: View {
                         .contentShape(Rectangle())
                         .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth))
                         .opacity(p)
-                        .allowsHitTesting(p > 0.01)
+                        .allowsHitTesting(p > 0.01 || draggingExpanded)
                     if p < 0.01, miniOffset != 0,
                        let neighbor = player.swipeNeighbor(forward: miniOffset < 0) {
                         MiniNeighborCard(track: neighbor, library: library, player: player)
@@ -108,7 +112,7 @@ struct PlayerTransition: View {
                             .accessibilityHidden(true)
                     }
                     // Unmount CABackdropLayer (.regularMaterial) once expanded so GPU stops live backdrop blur sampling.
-                    if p < 0.99 {
+                    if p < 0.99 || draggingMini {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(.regularMaterial)
                             .frame(width: miniWidth, height: miniHeight)
@@ -120,7 +124,7 @@ struct PlayerTransition: View {
                             .accessibilityLabel("Открыть плеер")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityHidden(p > 0.5)
-                            .allowsHitTesting(p < 0.5)
+                            .allowsHitTesting(p < 0.5 || draggingMini)
                             .position(x: miniCenterX + miniOffset * (1 - p), y: miniCenterY)
                     }
 
@@ -150,7 +154,6 @@ struct PlayerTransition: View {
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
 
                         cover(track, size: artSize, progress: p)
-                            .scaleEffect(artScale)
                             .contentShape(Rectangle())
                             .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
                                 if expanded { player.toggle() }
@@ -162,6 +165,9 @@ struct PlayerTransition: View {
                             .accessibilityAction(named: Text("Следующий трек")) { player.swipeToNeighbor(forward: true) }
                             .accessibilityAction(named: Text("Предыдущий трек")) { player.swipeToNeighbor(forward: false) }
                             .accessibilityHidden(p < 0.95)
+                            // Scale the gesture with the artwork. The mini bar handles collapsed touches.
+                            .scaleEffect(artScale)
+                            .allowsHitTesting(p > 0.95 || draggingExpanded)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
                     }
                     .frame(width: size.width, height: size.height)
@@ -203,76 +209,80 @@ struct PlayerTransition: View {
                     PlayPauseGlyph(playing: player.isPlaying)
                         .frame(width: 23, height: 23)
                         .frame(width: 60, height: 60)
-                        .frame(width: miniPlayWidth, height: 64, alignment: .trailing)
+                        .frame(width: miniPlayWidth, height: miniHeight, alignment: .trailing)
                         .contentShape(Rectangle())
                         .gesture(dragGesture(height: size.height) { _ in player.toggle() })
                         .accessibilityRepresentation {
                             Button(player.isPlaying ? "Пауза" : "Воспроизвести") { player.toggle() }
                         }
                         .opacity(max(0, 1 - p * 3))
-                        .allowsHitTesting(p < 0.1)
+                        .allowsHitTesting(p < 0.1 || draggingMini)
                         .accessibilityHidden(p >= 0.1)
                         .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
 
-                    if p > 0.01 {
-                    Group {
-                        NowPlayingProgress(player: player, isActive: p > 0.98 && !dragTouchActive).id(track.id)
-                            .frame(width: detailWidth).position(x: detailX, y: progressY)
-                        HStack(spacing: min(14, max(2, (detailWidth - 244) / 4))) {
-                            Menu {
-                                Button { shareFile(track) } label: { Label("Отправить файл", systemImage: "waveform") }
-                                Button { shareLink(track) } label: { Label("Отправить ссылку", systemImage: "link") }
-                            } label: {
-                                if preparingShare { ProgressView().frame(width: 44, height: 44) }
-                                else { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
-                            }.disabled(preparingShare).accessibilityLabel("Поделиться")
-                            Image(systemName: "quote.bubble")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                                .gesture(LongPressGesture(minimumDuration: 0.55).exclusively(before: TapGesture()).onEnded { result in
-                                    switch result {
-                                    case .first: openLyrics(chooseProvider: true)
-                                    case .second: openLyrics(chooseProvider: false)
-                                    }
-                                })
-                                .accessibilityLabel("Текст песни")
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { openLyrics(chooseProvider: false) }
-                                .accessibilityAction(named: Text("Выбрать источник текста")) { openLyrics(chooseProvider: true) }
-                            Button { player.shuffle.toggle() } label: { Image(systemName: "shuffle").foregroundColor(player.shuffle ? nowPlayingAccent : .secondary).frame(width: 44, height: 44) }.accessibilityLabel("Перемешивание").accessibilityValue(player.shuffle ? "Включено" : "Выключено")
-                            Button {
-                                switch player.repeatMode { case .off: player.repeatMode = .all; case .all: player.repeatMode = .one; case .one: player.repeatMode = .off }
-                            } label: { Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").foregroundColor(player.repeatMode == .off ? .secondary : nowPlayingAccent).frame(width: 44, height: 44) }.accessibilityLabel("Повтор")
-                            Menu {
-                                TrackActions(track: track, library: library, player: player, queue: player.queue)
-                                Divider()
-                                Button { soundPage = .equalizer } label: {
-                                    Label("Эквалайзер", systemImage: "slider.vertical.3")
-                                }
+                    if p > 0.01 || draggingExpanded {
+                        Group {
+                            NowPlayingProgress(player: player, trackID: track.id, isActive: p > 0.98 && !dragTouchActive).id(track.id)
+                                .frame(width: detailWidth).position(x: detailX, y: progressY)
+                            HStack(spacing: min(14, max(2, (detailWidth - 244) / 4))) {
                                 Menu {
-                                    ForEach([0.0, 2, 4, 6, 8, 12], id: \.self) { seconds in
-                                        Button {
-                                            player.crossfadeSeconds = seconds
-                                        } label: {
-                                            if player.crossfadeSeconds == seconds {
-                                                Label(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с", systemImage: "checkmark")
-                                            } else {
-                                                Text(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с")
+                                    Button { shareFile(track) } label: { Label("Отправить файл", systemImage: "waveform") }
+                                    Button { shareLink(track) } label: { Label("Отправить ссылку", systemImage: "link") }
+                                } label: {
+                                    if preparingShare { ProgressView().frame(width: 44, height: 44) }
+                                    else { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
+                                }.disabled(preparingShare).accessibilityLabel("Поделиться")
+                                Image(systemName: "quote.bubble")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                                    .gesture(LongPressGesture(minimumDuration: 0.55).exclusively(before: TapGesture()).onEnded { result in
+                                        switch result {
+                                        case .first: openLyrics(chooseProvider: true)
+                                        case .second: openLyrics(chooseProvider: false)
+                                        }
+                                    })
+                                    .accessibilityLabel("Текст песни")
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityAction { openLyrics(chooseProvider: false) }
+                                    .accessibilityAction(named: Text("Выбрать источник текста")) { openLyrics(chooseProvider: true) }
+                                Button { player.shuffle.toggle() } label: { Image(systemName: "shuffle").foregroundColor(player.shuffle ? nowPlayingAccent : .secondary).frame(width: 44, height: 44) }.accessibilityLabel("Перемешивание").accessibilityValue(player.shuffle ? "Включено" : "Выключено")
+                                Button {
+                                    switch player.repeatMode { case .off: player.repeatMode = .all; case .all: player.repeatMode = .one; case .one: player.repeatMode = .off }
+                                } label: { Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").foregroundColor(player.repeatMode == .off ? .secondary : nowPlayingAccent).frame(width: 44, height: 44) }.accessibilityLabel("Повтор")
+                                Menu {
+                                    TrackActions(track: track, library: library, player: player, queue: player.queue)
+                                    Divider()
+                                    Button { soundPage = .equalizer } label: {
+                                        Label("Эквалайзер", systemImage: "slider.vertical.3")
+                                    }
+                                    Menu {
+                                        ForEach([0.0, 2, 4, 6, 8, 12], id: \.self) { seconds in
+                                            Button {
+                                                player.crossfadeSeconds = seconds
+                                            } label: {
+                                                if player.crossfadeSeconds == seconds {
+                                                    Label(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с", systemImage: "checkmark")
+                                                } else {
+                                                    Text(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с")
+                                                }
                                             }
                                         }
+                                        Divider()
+                                        Button("Настроить точно…") { soundPage = .transitions }
+                                    } label: {
+                                        Label(
+                                            player.crossfadeSeconds == 0 ? "Переход: бесшовно" : "Кроссфейд: \(PlaybackSettings.crossfadeLabel(player.crossfadeSeconds))",
+                                            systemImage: "waveform.path"
+                                        )
                                     }
-                                    Divider()
-                                    Button("Настроить точно…") { soundPage = .transitions }
-                                } label: {
-                                    Label(
-                                        player.crossfadeSeconds == 0 ? "Переход: бесшовно" : "Кроссфейд: \(PlaybackSettings.crossfadeLabel(player.crossfadeSeconds))",
-                                        systemImage: "waveform.path"
-                                    )
-                                }
-                            } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("Действия с треком")
-                            if player.isOffline(track) { Image(systemName: "arrow.down.circle.fill").foregroundColor(nowPlayingAccent).accessibilityLabel("Сохранено на устройстве") }
-                        }.font(.title3).position(x: detailX, y: extrasY)
+                                } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("Действия с треком")
+                                if player.isOffline(track) { Image(systemName: "arrow.down.circle.fill").foregroundColor(nowPlayingAccent).accessibilityLabel("Сохранено на устройстве") }
+                            }.font(.title3).position(x: detailX, y: extrasY)
+                        }
+                        .opacity(max(0, (p - 0.65) / 0.35))
+                        .allowsHitTesting(p > 0.95)
+                        .accessibilityHidden(p < 0.95)
                         Image(systemName: "chevron.down").font(.headline)
                             .frame(width: 52, height: 44).contentShape(Rectangle())
                             .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { _ in
@@ -282,10 +292,9 @@ struct PlayerTransition: View {
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { setExpanded(false, tapped: true) }
                             .position(x: size.width / 2, y: wide ? 14 : 8)
-                    }
-                    .opacity(max(0, (p - 0.65) / 0.35))
-                    .allowsHitTesting(p > 0.95)
-                    .accessibilityHidden(p < 0.95)
+                            .opacity(max(0, (p - 0.65) / 0.35))
+                            .allowsHitTesting(p > 0.95 || draggingExpanded)
+                            .accessibilityHidden(p < 0.95)
                     }
                 }
                 .frame(width: size.width, height: size.height)
@@ -356,6 +365,7 @@ struct PlayerTransition: View {
             .onChanged { value in
                 if dragStart == nil {
                     if let page = pendingPage { finishPage(page) }
+                    dragTrackID = player.current?.id
                     dragStart = progress < 0.5 ? 0 : 1
                     furthestDrag = 0
                     touchBeganAt = value.time
@@ -386,6 +396,14 @@ struct PlayerTransition: View {
 
                 let metrics = dragMetrics(height: height, start: start, coverPageWidth: coverPageWidth)
                 let expanded = start == 1
+                // An automatic transition during a swipe must not skip the new track too.
+                guard player.current?.id == dragTrackID else {
+                    withAnimation(transitionAnimation) {
+                        miniOffset = 0
+                        progress = start
+                    }
+                    return
+                }
                 let travel = max(furthestDrag, hypot(value.translation.width, value.translation.height))
                 if travel < 8, value.time.timeIntervalSince(touchBeganAt) < 0.35, let tap {
                     withAnimation(transitionAnimation) {
@@ -484,44 +502,6 @@ struct PlayerTransition: View {
     }
 }
 
-// Use displacement from the initial touch so returning to that point releases
-// the previous direction. A smooth weight keeps the change of direction continuous.
-private struct PlayerDragMetrics {
-    enum Outcome: Equatable { case restore, toggle, page(forward: Bool) }
-
-    let expanded: Bool
-    let allowsPaging: Bool
-    let pageWidth: CGFloat
-    let verticalDistance: CGFloat
-
-    func motion(for translation: CGSize) -> CGSize {
-        let horizontal = allowsPaging ? translation.width : 0
-        let vertical = expanded ? max(0, translation.height) : min(0, translation.height)
-        let total = abs(horizontal) + abs(vertical)
-        guard total > 0 else { return .zero }
-        let fraction = abs(horizontal) / total
-        let weight = fraction * fraction * (3 - 2 * fraction)
-        return CGSize(width: horizontal * (0.55 + 0.45 * weight),
-                      height: vertical * (1 - 0.45 * weight))
-    }
-
-    func outcome(translation: CGSize, predicted: CGSize) -> Outcome {
-        let actual = motion(for: translation)
-        let projected = motion(for: predicted)
-        let horizontal = intent(actual.width, projected.width, threshold: min(80, max(42, pageWidth * 0.18)))
-        let vertical = intent(actual.height, projected.height, threshold: min(95, max(52, verticalDistance * 0.18)))
-        if horizontal >= 1, horizontal > vertical { return .page(forward: actual.width < 0) }
-        return vertical >= 1 ? .toggle : .restore
-    }
-
-    private func intent(_ actual: CGFloat, _ projected: CGFloat, threshold: CGFloat) -> CGFloat {
-        guard abs(actual) >= 12 else { return 0 }
-        let projection = actual.sign == projected.sign ? abs(projected) : 0
-        let boost = min(threshold * 0.65, max(0, projection - abs(actual)))
-        return (abs(actual) + boost) / threshold
-    }
-}
-
 private struct ShareItem: Identifiable {
     let id = UUID()
     let url: URL
@@ -557,13 +537,15 @@ private struct MiniNeighborCard: View {
 
 private struct NowPlayingProgress: View {
     @ObservedObject var player: PlayerStore
+    let trackID: String
     let isActive: Bool
     @State private var editing = false
     @State private var sliderValue: Double = 0
     @State private var pausedClockTick: Double = 0
 
-    init(player: PlayerStore, isActive: Bool) {
+    init(player: PlayerStore, trackID: String, isActive: Bool) {
         self.player = player
+        self.trackID = trackID
         self.isActive = isActive
     }
 
@@ -574,10 +556,12 @@ private struct NowPlayingProgress: View {
             let position = min(duration, max(0, editing ? sliderValue : player.displayPosition))
             VStack(spacing: 3) {
                 Slider(value: Binding(get: { position }, set: { value in
+                    guard player.current?.id == trackID else { return }
                     sliderValue = value
                     // VoiceOver can adjust a slider without beginning a drag.
                     if !editing { player.seek(value) }
                 }), in: 0...max(duration, 1), onEditingChanged: { active in
+                    guard player.current?.id == trackID else { return }
                     if active { sliderValue = player.displayPosition; editing = true }
                     else if editing { editing = false; player.seek(sliderValue) }
                 })

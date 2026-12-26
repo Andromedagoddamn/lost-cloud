@@ -4,6 +4,7 @@ import Foundation
 /// allocations up to 32 MB, overflowing to `[UInt64]` only for longer mixes).
 struct AudioRanges {
     static let block = 512 * 1024
+    static let maximumSize = Int(Int32.max)
     private(set) var size = 0
     private var lowBits: UInt64 = 0
     private var extraBits: [UInt64] = []
@@ -48,8 +49,8 @@ struct AudioRanges {
     }
 
     mutating func record(_ range: Range<Int>, total: Int) throws {
-        guard total > 0, total <= Int(Int32.max), size == 0 || size == total,
-              range.lowerBound >= 0, range.lowerBound % Self.block == 0,
+        guard total > 0, total <= Self.maximumSize, size == 0 || size == total,
+              range.lowerBound >= 0, range.lowerBound < total, range.lowerBound % Self.block == 0,
               range.upperBound == min(total, range.lowerBound + Self.block),
               !range.isEmpty else { throw URLError(.badServerResponse) }
         size = total

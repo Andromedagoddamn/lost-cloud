@@ -4,7 +4,7 @@ import Foundation
 struct AudioRangesTests {
     static func main() throws {
         let block = AudioRanges.block
-        for size in [1, block - 1, block, block + 1, 20 * block + 67] {
+        for size in [1, block - 1, block, block + 1, 20 * block + 67, 64 * block, 130 * block + 1, AudioRanges.maximumSize] {
             var ranges = AudioRanges()
             var total = 0
             while let next = ranges.request(prioritizing: [-1, size, size - 1]) {
@@ -28,6 +28,14 @@ struct AudioRangesTests {
             } catch is URLError {}
         }
         precondition(!invalid.complete)
+        var empty = AudioRanges()
+        for (range, size) in [(0..<block, Int.max), ((Int.max - block + 1)..<Int.max, block)] {
+            do {
+                try empty.record(range, total: size)
+                fatalError("accepted out-of-range length or offset")
+            } catch is URLError {}
+        }
+        precondition(empty.size == 0)
         print("Range tests passed")
     }
 }

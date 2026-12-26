@@ -21,14 +21,6 @@ enum NativeSearch {
 
     static func sort(_ tracks: [Track], by order: TrackSort, isFullCatalog: Bool = false) -> [Track] {
         guard tracks.count > 1 else { return tracks }
-        switch order {
-        case .recent:
-            return tracks
-        case .oldest:
-            return tracks.reversed()
-        default:
-            break
-        }
         return queue.sync {
             guard !Task.isCancelled else { return [] }
             return cache.sort(tracks, by: order, cacheable: isFullCatalog)
@@ -213,49 +205,11 @@ private enum SearchTables {
     }
 }
 
-// MARK: - Catalog Fingerprint & Dual-Slot Index Pool
-
-private struct CatalogFingerprint: Equatable {
-    let count: Int
-    let hash: UInt64
-
-    init(_ tracks: [Track]) {
-        count = tracks.count
-        var h: UInt64 = 14695981039346656037
-        @inline(__always)
-        func mix(_ s: String) {
-            var copy = s
-            copy.withUTF8 { buf in
-                for b in buf {
-                    h ^= UInt64(b)
-                    h &*= 1099511628211
-                }
-            }
-            h ^= 0xFF
-            h &*= 1099511628211
-        }
-        // Sample first, last, and stride points across the catalog for O(1) verification.
-        if !tracks.isEmpty {
-            let step = max(1, tracks.count / 16)
-            var i = 0
-            while i < tracks.count {
-                let t = tracks[i]
-                mix(t.id)
-                mix(t.title)
-                mix(t.artist)
-                i += step
-            }
-            let last = tracks[tracks.count - 1]
-            mix(last.id)
-            mix(last.title)
-        }
-        hash = h
-    }
-}
-
+// Keep the actual copy-on-write snapshots. Unchanged arrays share storage,
+// while a refresh can change any row or sort key without changing the count.
 private final class IndexPool {
     private struct Slot {
-        var fingerprint: CatalogFingerprint
+        let tracks: [Track]
         var engine: PigeonholeEngine
         var sortCache: [TrackSort: [Int]] = [:]
     }
@@ -264,22 +218,20 @@ private final class IndexPool {
     private var slots: [Slot] = []
 
     func engine(for tracks: [Track]) -> PigeonholeEngine {
-        let fp = CatalogFingerprint(tracks)
-        if let idx = slots.firstIndex(where: { $0.fingerprint == fp }) {
+        if let idx = slots.firstIndex(where: { $0.tracks == tracks }) {
             if idx != 0 { slots.swapAt(0, idx) }
             return slots[0].engine
         }
         let eng = PigeonholeEngine()
         eng.build(tracks)
         if slots.count >= 2 { slots.removeLast() }
-        slots.insert(Slot(fingerprint: fp, engine: eng), at: 0)
+        slots.insert(Slot(tracks: tracks, engine: eng), at: 0)
         return eng
     }
 
     func sort(_ tracks: [Track], by order: TrackSort, cacheable: Bool) -> [Track] {
         if cacheable {
-            let fp = CatalogFingerprint(tracks)
-            if let idx = slots.firstIndex(where: { $0.fingerprint == fp }),
+            if let idx = slots.firstIndex(where: { $0.tracks == tracks }),
                let permutation = slots[idx].sortCache[order],
                permutation.count == tracks.count {
                 var out: [Track] = []
@@ -288,13 +240,13 @@ private final class IndexPool {
                 return out
             }
             let permutation = TrackSorter.sortedIndices(tracks, by: order)
-            if let idx = slots.firstIndex(where: { $0.fingerprint == fp }) {
+            if let idx = slots.firstIndex(where: { $0.tracks == tracks }) {
                 slots[idx].sortCache[order] = permutation
             } else {
                 let eng = PigeonholeEngine()
                 eng.build(tracks)
                 if slots.count >= 2 { slots.removeLast() }
-                slots.insert(Slot(fingerprint: fp, engine: eng, sortCache: [order: permutation]), at: 0)
+                slots.insert(Slot(tracks: tracks, engine: eng, sortCache: [order: permutation]), at: 0)
             }
             var out: [Track] = []
             out.reserveCapacity(tracks.count)
@@ -473,7 +425,14 @@ private final class PigeonholeEngine {
         var normRaw: ContiguousArray<UInt8> = []
         var normLat: ContiguousArray<UInt8> = []
         let (normRawMask, normLatMask) = SearchTables.foldInto(query, nil, rawOut: &normRaw, latOut: &normLat)
-        guard !normRaw.isEmpty, docCount > 0 else { return tracks }
+        guard docCount > 0 else { return [] }
+        // Scripts and symbols outside the compact alphabet still support
+        // literal search. A nonempty query must not return the entire catalog.
+        if normRaw.isEmpty {
+            return tracks.filter {
+                $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query)
+            }
+        }
 
         touchedDocs.removeAll(keepingCapacity: true)
 
@@ -510,8 +469,9 @@ private final class PigeonholeEngine {
                                     candBits.withUnsafeMutableBufferPointer { candBuf in
                                         pieceBits.withUnsafeMutableBufferPointer { pieceBuf in
                                             let docsPtr = docsBuf.baseAddress!
-                                            let rawPtr = rawBuf.baseAddress!
-                                            let latPtr = latBuf.baseAddress!
+                                            guard let rawPtr = rawBuf.baseAddress else { return }
+                                            // Words made only of hard/soft signs have no Latin form.
+                                            let latPtr = latBuf.baseAddress ?? rawPtr
                                             let peqPtr = peqBuf.baseAddress!
                                             let bgPtr = bgSlotBuf.baseAddress!
                                             let poolPtr = poolBuf.baseAddress
@@ -697,7 +657,7 @@ private final class PigeonholeEngine {
                                             normRaw.withUnsafeBufferPointer { nrBuf in
                                                 normLat.withUnsafeBufferPointer { nlBuf in
                                                     let nrPtr = nrBuf.baseAddress!, nrLen = nrBuf.count
-                                                    let nlPtr = nlBuf.baseAddress!, nlLen = nlBuf.count
+                                                    let nlPtr = nlBuf.baseAddress ?? nrPtr, nlLen = nlBuf.count
                                                     let singleCharRaw = nrLen == 1
                                                     let singleCharLat = nlLen == 1
 
@@ -707,7 +667,7 @@ private final class PigeonholeEngine {
                                                         if (d.rawMask & normRawMask) == normRawMask &&
                                                             (singleCharRaw || Self.containsBytes(rawPtr.advanced(by: Int(d.rawOff)), Int(d.rawLen), nrPtr, nrLen)) {
                                                             boost = -2.0
-                                                        } else if (d.latMask & normLatMask) == normLatMask &&
+                                                        } else if nlLen > 0 && (d.latMask & normLatMask) == normLatMask &&
                                                             (singleCharLat || Self.containsBytes(latPtr.advanced(by: Int(d.latOff)), Int(d.latLen), nlPtr, nlLen)) {
                                                             boost = -1.0
                                                         }
@@ -823,7 +783,10 @@ private enum TrackSorter {
                     j &+= 1
                 }
             }
-            return (((((y &* 100 &+ mo) &* 100 &+ day) &* 100 &+ h) &* 100 &+ mi) &* 100 &+ sec) &* 1_000_000 &+ frac
+            // Mixed radix keeps the timestamp ordered without overflowing Int64.
+            let date = (y * 13 + mo) * 32 + day
+            let time = (h * 60 + mi) * 60 + sec
+            return (date * 86_400 + time) * 1_000_000 + frac
         }
     }
 
@@ -884,10 +847,15 @@ private enum TrackSorter {
     static func sortedIndices(_ tracks: [Track], by order: TrackSort) -> [Int] {
         let count = tracks.count
         switch order {
-        case .recent:
-            return Array(0..<count)
-        case .oldest:
-            return Array((0..<count).reversed())
+        case .recent, .oldest:
+            // Filtered hits and offline rows are not in the server's default order.
+            let dates = tracks.map { parseISOTimestamp($0.addedAt) }
+            return tracks.indices.sorted { lhs, rhs in
+                let a = dates[lhs], b = dates[rhs]
+                if a == b { return false }
+                if a == Int64.min || b == Int64.min { return b == Int64.min }
+                return order == .recent ? a > b : a < b
+            }
         case .title:
             var keys: [TextKey] = []
             keys.reserveCapacity(count)

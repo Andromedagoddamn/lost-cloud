@@ -124,7 +124,7 @@ struct NativeRootView: View {
                 .tabItem { Label("Поиск", systemImage: "magnifyingglass") }.tag(1)
 
                 NativeNavigation(presence: presence, isActive: selectedTab == 2) {
-                    StatisticsScreen(store: library)
+                    StatisticsScreen(store: library, player: player)
                 }
                 .tabItem { Label("Статистика", systemImage: "chart.bar.xaxis") }.tag(2)
 
@@ -147,6 +147,9 @@ struct NativeRootView: View {
         .onAppear { AppAppearance.applyToWindows(appearance) }
         .onChange(of: appearanceRaw) { _ in AppAppearance.applyToWindows(appearance) }
         .onReceive(library.$serverURL) { player.switchServer(to: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await services.listening.flush() }
+        }
         .task {
             await library.refresh()
             while !Task.isCancelled {
@@ -176,20 +179,6 @@ private struct NativeNavigation<Content: View>: View {
                 }
         }
         .navigationViewStyle(.stack)
-    }
-}
-
-enum TrackSort: String, CaseIterable, Identifiable, Sendable {
-    case likes = "Недавно в Likes", downloaded = "Недавно скачанные", released = "По дате выхода", recent = "Недавно добавленные", oldest = "Сначала старые", title = "Название", artist = "Исполнитель", short = "Короче", long = "Длиннее"
-    var id: String { rawValue }
-    var icon: String {
-        switch self {
-        case .likes: return "heart"
-        case .downloaded: return "arrow.down.circle"
-        case .recent, .oldest, .released: return "calendar"
-        case .title, .artist: return "textformat.abc"
-        case .short, .long: return "clock"
-        }
     }
 }
 
@@ -257,7 +246,7 @@ private struct LibraryScreen: View {
         stationTask = Task {
             do {
                 let tracks = try await TrackStation.tracks(for: track, server: base)
-                guard !Task.isCancelled, stationRequestID == requestID else { return }
+                guard !Task.isCancelled, stationRequestID == requestID, base == library.serverURL else { return }
                 stationLoading = false
                 player.play(track, within: tracks, using: library)
             } catch is CancellationError {
@@ -276,9 +265,9 @@ private struct LibraryScreen: View {
         stationLoading = false
     }
 
-    private func updateDisplayed() {
+    private func updateDisplayed(offlineSnapshot: [Track]? = nil) {
         artworkPrefetchTask?.cancel()
-        let source = offlineOnly ? player.offlineTracks : library.tracks
+        let source = offlineOnly ? (offlineSnapshot ?? player.offlineTracks) : library.tracks
         let query = query
         let sort = sort
         filteringTask?.cancel()
@@ -305,7 +294,7 @@ private struct LibraryScreen: View {
             }, onCancel: {
                 work.cancel()
             })
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, library.serverURL == server else { return }
             displayed = result
             displayedItems = items
             displayedIndex = Dictionary(result.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
@@ -398,10 +387,18 @@ private struct LibraryScreen: View {
         .onChange(of: sort) { _ in updateDisplayed() }
         .onChange(of: offlineOnly) { _ in updateDisplayed() }
         .onChange(of: library.tracks) { _ in updateDisplayed() }
-        .onReceive(player.$offlineTracks) { _ in if offlineOnly { updateDisplayed() } }
+        .onReceive(player.$offlineTracks) { tracks in
+            // @Published emits before the property itself changes.
+            if offlineOnly { updateDisplayed(offlineSnapshot: tracks) }
+        }
         .onReceive(player.$current) { _ in if stationLoading { cancelStation() } }
         .onReceive(player.$errorMessage) { msg in if playerError != msg { playerError = msg } }
-        .onChange(of: library.serverURL) { _ in if stationLoading { cancelStation() } }
+        .onChange(of: library.serverURL) { _ in
+            cancelStation()
+            toDelete = nil
+            artistTrack = nil
+            updateDisplayed()
+        }
         .refreshable { await library.refresh() }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
@@ -568,7 +565,7 @@ private struct MiniPlayerFrameKey: PreferenceKey {
 }
 
 func timeString(_ seconds: Double) -> String {
-    guard seconds.isFinite, seconds > 0 else { return "0:00" }
+    guard seconds.isFinite, seconds > 0, seconds < Double(Int.max) else { return "0:00" }
     let n = Int(seconds)
     let m = n / 60
     let s = n % 60
@@ -593,10 +590,8 @@ private struct DiscoveryScreen: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: PlayerStore
     @State private var query = ""
-    @State private var results: [Track] = []
-    @State private var nextOffset: Int?
-    @State private var busy = false
-    @State private var error: String?
+    @State private var pages = TrackPages()
+    @State private var searchTask: Task<Void, Never>?
     @State private var searched = false
     @State private var artistTrack: Track?
     var body: some View {
@@ -608,39 +603,57 @@ private struct DiscoveryScreen: View {
                     Text("Найдите трек в SoundCloud, послушайте его или добавьте в свой архив.").font(.subheadline).foregroundColor(.secondary)
                 }.padding(.vertical, 24).listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-            if let error = error { Text(error).font(.subheadline).foregroundColor(.secondary) }
-            if busy && results.isEmpty { HStack { Spacer(); ProgressView(); Spacer() } }
-            ForEach(results) { track in
-                Button { player.play(track, within: results, using: library) } label: { TrackRow(track: track, library: library, player: player) }
+            if let error = pages.error { Text(error).font(.subheadline).foregroundColor(.secondary) }
+            if pages.busy && pages.items.isEmpty { HStack { Spacer(); ProgressView(); Spacer() } }
+            ForEach(pages.items) { track in
+                Button { player.play(track, within: pages.items, using: library) } label: { TrackRow(track: track, library: library, player: player) }
                     .buttonStyle(.plain)
-                    .contextMenu { TrackActions(track: track, library: library, player: player, queue: results, artist: { artistTrack = track }) }
+                    .contextMenu { TrackActions(track: track, library: library, player: player, queue: pages.items, artist: { artistTrack = track }) }
                     .swipeActions(edge: .trailing) {
                         Button { Task { await library.save(track) } } label: { Label("В архив", systemImage: "plus") }.tint(accent)
                     }
             }
-            if nextOffset != nil && !busy { Button("Показать ещё") { Task { await search(append: true) } } }
-            if searched && results.isEmpty && !busy && error == nil { Text("Ничего не найдено.").foregroundColor(.secondary) }
+            if pages.nextOffset != nil && !pages.busy { Button("Показать ещё") { search(append: true) } }
+            if searched && pages.items.isEmpty && !pages.busy && pages.error == nil { Text("Ничего не найдено.").foregroundColor(.secondary) }
         }
         .listStyle(.insetGrouped)
         .screenCanvas()
         .navigationTitle("Поиск")
         .searchable(text: $query, prompt: "Треки в SoundCloud")
-        .onSubmit(of: .search) { Task { await search(append: false) } }
+        .onChange(of: query) { _ in resetSearch() }
+        .onChange(of: library.serverURL) { _ in
+            artistTrack = nil
+            resetSearch()
+        }
+        .onSubmit(of: .search) { search(append: false) }
         .sheet(item: $artistTrack) { track in NavigationView { ArtistScreen(track: track, library: library, player: player) }.navigationViewStyle(.stack) }
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Найти") { Task { await search(append: false) } }.disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy) } }
+        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Найти") { search(append: false) }.disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pages.busy) } }
     }
-    private func search(append: Bool) async {
+    private func resetSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        pages = TrackPages()
+        searched = false
+    }
+
+    private func search(append: Bool) {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return }
-        busy = true; error = nil; searched = true
-        defer { busy = false }
-        do {
-            var components = URLComponents()
-            components.queryItems = [URLQueryItem(name: "q", value: term), URLQueryItem(name: "offset", value: String(append ? nextOffset ?? 0 : 0)), URLQueryItem(name: "limit", value: "50")]
-            let response: SearchResults = try await library.request("/api/search/tracks?\(components.percentEncodedQuery ?? "")")
-            if append { results.append(contentsOf: response.items) } else { results = response.items }
-            nextOffset = response.nextOffset
-        } catch { self.error = error.localizedDescription }
+        guard !term.isEmpty, let request = pages.begin(append: append) else { return }
+        searchTask?.cancel()
+        searched = true
+        let server = library.serverURL
+        searchTask = Task {
+            guard !Task.isCancelled, server == library.serverURL else { return }
+            do {
+                let path = TrackSearch.path(term: term, offset: request.offset, limit: 50)
+                let response: SearchResults = try await library.request(path)
+                guard !Task.isCancelled, server == library.serverURL else { return }
+                pages.receive(response.items, next: response.nextOffset, for: request)
+            } catch {
+                guard !Task.isCancelled, server == library.serverURL else { return }
+                pages.fail(request, message: error.localizedDescription)
+            }
+        }
     }
 }
 
@@ -649,11 +662,8 @@ struct ArtistScreen: View {
     let track: Track
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: PlayerStore
-    @State private var tracks: [Track] = []
+    @State private var pages = TrackPages()
     @State private var profile: ArtistProfile?
-    @State private var nextOffset: Int?
-    @State private var busy = true
-    @State private var error: String?
 
     var body: some View {
         List {
@@ -667,32 +677,35 @@ struct ArtistScreen: View {
                 }.padding(.vertical, 16)
             }
             Section("Треки") {
-                if busy && tracks.isEmpty { ProgressView() }
-                if let error = error { Text(error).font(.subheadline).foregroundColor(.secondary) }
-                ForEach(tracks) { item in
-                    Button { player.play(item, within: tracks, using: library) } label: { TrackRow(track: item, library: library, player: player) }
+                if pages.busy && pages.items.isEmpty { ProgressView() }
+                if let error = pages.error { Text(error).font(.subheadline).foregroundColor(.secondary) }
+                ForEach(pages.items) { item in
+                    Button { player.play(item, within: pages.items, using: library) } label: { TrackRow(track: item, library: library, player: player) }
                         .buttonStyle(.plain)
-                        .contextMenu { TrackActions(track: item, library: library, player: player, queue: tracks) }
+                        .contextMenu { TrackActions(track: item, library: library, player: player, queue: pages.items) }
                         .swipeActions { Button { Task { await library.save(item) } } label: { Label("В архив", systemImage: "plus") }.tint(accent) }
                 }
-                if nextOffset != nil && !busy { Button("Показать ещё") { Task { await load(append: true) } } }
+                if pages.nextOffset != nil && !pages.busy { Button("Показать ещё") { Task { await load(append: true) } } }
             }
         }
         .listStyle(.insetGrouped)
         .screenCanvas()
         .navigationTitle("Исполнитель").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Готово") { dismiss() } } }
-        .task { await load(append: false) }
+        .task { if pages.items.isEmpty { await load(append: false) } }
+        .onChange(of: library.serverURL) { _ in dismiss() }
     }
     private func load(append: Bool) async {
-        busy = true; error = nil
-        defer { busy = false }
+        guard let request = pages.begin(append: append) else { return }
+        let server = library.serverURL
         do {
             let id = track.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? track.id
-            let result: ArtistResults = try await library.request("/api/artists/by-track/\(id)?offset=\(append ? nextOffset ?? 0 : 0)&limit=50")
+            let result: ArtistResults = try await library.request("/api/artists/by-track/\(id)?offset=\(request.offset)&limit=50")
+            guard pages.active == request, server == library.serverURL else { return }
             if let artist = result.artist { profile = artist }
-            if append { tracks.append(contentsOf: result.items) } else { tracks = result.items }
-            nextOffset = result.nextOffset
-        } catch { self.error = error.localizedDescription }
+            pages.receive(result.items, next: result.nextOffset, for: request)
+        } catch {
+            pages.fail(request, message: Task.isCancelled ? nil : error.localizedDescription)
+        }
     }
 }

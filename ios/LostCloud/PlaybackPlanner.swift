@@ -90,7 +90,14 @@ enum QueuePlanner {
         remaining: inout [Int],
         minimum: Int = PlaybackSettings.preloadCount
     ) {
-        guard repeatMode == .all, queueCount > 0 else { return }
+        guard queueCount > 0 else { return }
+        guard repeatMode == .all else {
+            // Lookahead prepends complete shuffled cycles. The unfinished
+            // cycle is consumed from the tail and must keep its exact order.
+            let extra = remaining.count - remaining.count % queueCount
+            if extra > 0 { remaining.removeFirst(extra) }
+            return
+        }
         let historyAhead = max(0, history.count - 1 - position)
         while historyAhead + remaining.count < minimum {
             let lastScheduled: Int = {
@@ -207,9 +214,10 @@ struct QueueSessionSnapshot<Item: Codable>: Codable {
     let shuffleRemaining: [Int]
 
     /// Validates and repairs indices so a restored snapshot can never crash on out-of-range access.
-    func sanitized() -> QueueSessionSnapshot<Item>? {
+    func sanitized(preferredIndex: Int? = nil) -> QueueSessionSnapshot<Item>? {
         guard !queue.isEmpty else { return nil }
-        let validIndex = queue.indices.contains(queueIndex) ? queueIndex : 0
+        let requestedIndex = preferredIndex ?? queueIndex
+        let validIndex = queue.indices.contains(requestedIndex) ? requestedIndex : 0
         var history = shuffleHistory.filter { queue.indices.contains($0) }
         var position = shufflePosition
         var remaining = shuffleRemaining.filter { queue.indices.contains($0) }
@@ -281,5 +289,43 @@ struct FadeCurves: Codable, Equatable {
 
     func gains(progress: Double) -> (outgoing: Float, incoming: Float) {
         (Float(outgoing.gain(progress, incoming: false)), Float(incoming.gain(progress, incoming: true)))
+    }
+}
+
+// Use displacement from the initial touch so returning to that point releases
+// the previous direction. A smooth weight keeps the change of direction continuous.
+struct PlayerDragMetrics {
+    enum Outcome: Equatable { case restore, toggle, page(forward: Bool) }
+
+    let expanded: Bool
+    let allowsPaging: Bool
+    let pageWidth: CGFloat
+    let verticalDistance: CGFloat
+
+    func motion(for translation: CGSize) -> CGSize {
+        let horizontal = allowsPaging ? translation.width : 0
+        let vertical = expanded ? max(0, translation.height) : min(0, translation.height)
+        let total = abs(horizontal) + abs(vertical)
+        guard total > 0 else { return .zero }
+        let fraction = abs(horizontal) / total
+        let weight = fraction * fraction * (3 - 2 * fraction)
+        return CGSize(width: horizontal * (0.55 + 0.45 * weight),
+                      height: vertical * (1 - 0.45 * weight))
+    }
+
+    func outcome(translation: CGSize, predicted: CGSize) -> Outcome {
+        let actual = motion(for: translation)
+        let projected = motion(for: predicted)
+        let horizontal = intent(actual.width, projected.width, threshold: min(80, max(42, pageWidth * 0.18)))
+        let vertical = intent(actual.height, projected.height, threshold: min(95, max(52, verticalDistance * 0.18)))
+        if horizontal >= 1, horizontal > vertical { return .page(forward: actual.width < 0) }
+        return vertical >= 1 ? .toggle : .restore
+    }
+
+    private func intent(_ actual: CGFloat, _ projected: CGFloat, threshold: CGFloat) -> CGFloat {
+        guard abs(actual) >= 12 else { return 0 }
+        let projection = actual.sign == projected.sign ? abs(projected) : 0
+        let boost = min(threshold * 0.65, max(0, projection - abs(actual)))
+        return (abs(actual) + boost) / threshold
     }
 }

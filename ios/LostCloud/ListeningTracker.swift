@@ -18,7 +18,7 @@ final class ListeningTracker: ObservableObject {
         let started_at: String
         let seconds: Int
     }
-    private struct Ack: Decodable {}
+    private struct Ack: Decodable { let event_id: String }
     private struct Interval {
         let id: String
         let trackID: String
@@ -32,7 +32,7 @@ final class ListeningTracker: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private var interval: Interval?
     private var pending: [Event]
-    private var flushing = false
+    private var flushTask: Task<Void, Never>?
     private let key = "lostcloud.native.listeningEvents"
     private let isoFormatter = ISO8601DateFormatter()
     private let diskQueue = DispatchQueue(label: "LostCloud.listening.disk", qos: .utility)
@@ -49,6 +49,10 @@ final class ListeningTracker: ObservableObject {
         player.clock.$elapsed.receive(on: DispatchQueue.main)
             .sink { [weak self] position in
                 Task { @MainActor in self?.tick(position) }
+            }.store(in: &subscriptions)
+        library.$status.compactMap { $0 }
+            .sink { [weak self] _ in
+                Task { @MainActor in await self?.flush() }
             }.store(in: &subscriptions)
         Task { await flush() }
     }
@@ -90,17 +94,38 @@ final class ListeningTracker: ObservableObject {
             }
         }
     }
-    private func flush() async {
-        guard !flushing else { return }
-        flushing = true
-        defer { flushing = false }
-        while let event = pending.first(where: { $0.server == library.serverURL.absoluteString }) {
-            do {
-                let payload = Payload(event_id: event.eventID, track_id: event.trackID, started_at: event.startedAt, seconds: event.seconds)
-                let _: Ack = try await library.request("/api/listening/events", method: "POST", body: try JSONEncoder().encode(payload))
-                pending.removeAll { $0.eventID == event.eventID }
-                persist()
-            } catch { break }
+    /// Share a single retry pass with pull-to-refresh, so statistics can wait
+    /// for the server to acknowledge completed offline intervals.
+    func flush() async {
+        if let flushTask {
+            await flushTask.value
+            return
         }
+        guard !pending.isEmpty else { return }
+        let task = Task { @MainActor in
+            defer { flushTask = nil }
+            var deferred = Set<String>()
+            while let event = pending.first(where: {
+                $0.server == library.serverURL.absoluteString && !deferred.contains($0.eventID)
+            }) {
+                do {
+                    let payload = Payload(event_id: event.eventID, track_id: event.trackID,
+                                          started_at: event.startedAt, seconds: event.seconds)
+                    let ack: Ack = try await library.request("/api/listening/events", method: "POST",
+                                                             body: try JSONEncoder().encode(payload))
+                    guard ack.event_id == event.eventID else { break }
+                    pending.removeAll { $0.eventID == event.eventID }
+                    persist()
+                } catch let NativeAPIError.server(status, _) where status == 409 || status == 422 {
+                    // A rejected event (e.g. clock skew) must not block other tracks.
+                    // Keep it for a later pass instead of losing listening history.
+                    deferred.insert(event.eventID)
+                } catch {
+                    if event.server == library.serverURL.absoluteString { break }
+                }
+            }
+        }
+        flushTask = task
+        await task.value
     }
 }

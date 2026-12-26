@@ -1,11 +1,5 @@
 import Foundation
 
-// Minimal Track & TrackSort definitions matching NativeAPI.swift / NativeViews.swift for standalone Linux Swift testing.
-enum TrackSort: String, CaseIterable, Identifiable, Sendable {
-    case likes, downloaded, released, recent, oldest, title, artist, short, long
-    var id: String { rawValue }
-}
-
 private func check(_ condition: @autoclosure () -> Bool, _ message: String) {
     if !condition() {
         fputs("FAIL: \(message)\n", stderr)
@@ -42,6 +36,11 @@ private func testSmartSearchParity() {
     check(NativeSearch.filter(tracks, query: "zzzzqqqq").isEmpty, "Non-matching query returns empty")
     check(!NativeSearch.filter(tracks, query: "a").isEmpty, "Single-char query matches")
 
+    let extended = tracks + [Track(id: "7", title: "東京", artist: "星")]
+    check(NativeSearch.filter(extended, query: "東京").map(\.id) == ["7"], "Non-Latin literal query")
+    check(NativeSearch.filter(extended, query: "✧").map(\.id) == ["4"], "Symbol query")
+    check(NativeSearch.filter(extended, query: "京都").isEmpty, "Unmatched literal query")
+
     // Dual-slot cache test: switching between two distinct track arrays must never return stale results
     let offline = [tracks[1], tracks[3]]
     check(NativeSearch.filter(offline, query: "hello").first?.id == "2", "Offline slot hit")
@@ -72,11 +71,61 @@ private func testFastSorting() {
     check(byShort.map(\.id) == ["2", "4", "1", "3"], "Short sort failed: \(byShort.map(\.id))")
 }
 
+private func testCatalogChanges() {
+    var rows = (0..<64).map { Track(id: String($0), title: String($0), artist: "A", duration: Double($0)) }
+    _ = NativeSearch.sort(rows, by: .short, isFullCatalog: true)
+    rows[3].title = "Magnolia"
+    check(NativeSearch.filter(rows, query: "magnolia").first?.id == "3", "Updated title between sampled rows")
+    _ = NativeSearch.sort(rows, by: .short, isFullCatalog: true)
+    rows[3].duration = 456
+    check(NativeSearch.sort(rows, by: .short, isFullCatalog: true).last?.id == "3", "Duration-only change")
+    rows[1].addedAt = "2026-03-01T10:00:00.500Z"
+    rows[2].addedAt = "2026-03-01T10:00:00Z"
+    let shuffled = [rows[0], rows[2], rows[1]]
+    check(NativeSearch.sort(shuffled, by: .recent).map(\.id) == ["1", "2", "0"], "Recent order on offline rows")
+    check(NativeSearch.sort(shuffled, by: .oldest).map(\.id) == ["2", "1", "0"], "Oldest order on search hits")
+
+    let server = "https://example.test/"
+    rows[0].artworkURL = "/api/artwork/0"
+    rows[0].availability = "available"
+    rows[1].title = String(repeating: "я", count: 100)
+    rows[1].localOnly = false
+    rows[1].liked = true
+    rows[1].inLibrary = nil
+    var data = BinaryCatalog.encode(server: server, etag: "v1", tracks: rows)
+    let cached = BinaryCatalog.decode(data)
+    check(cached?.tracks == rows && cached?.etag == "v1" && cached?.server == server, "Binary cache round trip")
+    check(BinaryCatalog.decode(data.dropLast()) == nil, "Truncated catalog")
+    data[8] ^= 1
+    check(BinaryCatalog.decode(data) == nil, "Corrupted catalog")
+}
+
+private func testPages() {
+    let a = Track(id: "A", title: "First", artist: "Test")
+    let b = Track(id: "B", title: "Second", artist: "Test")
+    var pages = TrackPages()
+    let old = pages.begin(append: false)!
+    let current = pages.begin(append: false)!
+    pages.receive([b], next: 50, for: old)
+    pages.fail(old, message: "Too late")
+    check(pages.items.isEmpty && pages.busy && pages.error == nil, "Ignore superseded searches")
+    pages.receive([a, a], next: 50, for: current)
+    let more = pages.begin(append: true)!
+    check(more.offset == 50 && pages.begin(append: true) == nil, "Only one page in flight")
+    pages.fail(more, message: "Offline")
+    let retry = pages.begin(append: true)!
+    pages.receive([a, b], next: 50, for: retry)
+    check(pages.items == [a, b] && pages.nextOffset == nil, "Stable IDs and no pagination loop")
+    check(TrackSearch.path(term: "A+B & C", offset: 0, limit: 50).contains("q=A%2BB%20%26%20C"), "Keep plus in query")
+}
+
 @main
 struct SearchAndCatalogTestsMain {
     static func main() {
         testSmartSearchParity()
         testFastSorting()
+        testCatalogChanges()
+        testPages()
         print("SearchAndCatalogTests OK")
     }
 }

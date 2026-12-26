@@ -90,7 +90,12 @@ private actor ArtworkDisk {
 
     func read(_ url: URL) -> Data? {
         let path = file(url)
-        guard let bytes = try? Data(contentsOf: path), !bytes.isEmpty else { return nil }
+        guard let bytes = try? Data(contentsOf: path) else { return nil }
+        // A broken disk entry must not block a fresh download forever.
+        guard Self.valid(bytes) else {
+            try? FileManager.default.removeItem(at: path)
+            return nil
+        }
         return bytes
     }
 

@@ -28,8 +28,10 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
     private var failure: Error?
     private var completed = false
     private var cachedAsset: AVURLAsset?
-    private let completion: (URL, HTTPURLResponse) -> Void
-    private let onFailure: () -> Void
+    // Owned by the main actor, which also registers manual saves and preload waiters.
+    @MainActor var acceptsSave = true
+    private let completion: (AudioStream, URL, HTTPURLResponse) -> Void
+    private let onFailure: (AudioStream) -> Void
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -37,7 +39,7 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
         return URLSession(configuration: config, delegate: RangeGuard.shared, delegateQueue: nil)
     }()
 
-    init(source: URL, onFailure: @escaping () -> Void, completion: @escaping (URL, HTTPURLResponse) -> Void) throws {
+    init(source: URL, onFailure: @escaping (AudioStream) -> Void, completion: @escaping (AudioStream, URL, HTTPURLResponse) -> Void) throws {
         self.source = source
         self.onFailure = onFailure
         self.completion = completion
@@ -160,6 +162,7 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
                           reply.statusCode == 206,
                           let header = reply.value(forHTTPHeaderField: "Content-Range"),
                           let total = Int(header.split(separator: "/").last ?? ""),
+                          (1...AudioRanges.maximumSize).contains(total), data.count <= range.count,
                           header == "bytes \(range.lowerBound)-\(range.lowerBound + data.count - 1)/\(total)",
                           self.validator == nil || self.validator == reply.value(forHTTPHeaderField: "ETag")
                     else { throw URLError(.badServerResponse) }
@@ -180,7 +183,7 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
                     try self.ranges.record(range.lowerBound..<(range.lowerBound + data.count), total: total)
                     if self.ranges.complete && !self.completed {
                         self.completed = true
-                        self.completion(self.file, reply)
+                        self.completion(self, self.file, reply)
                     }
                     self.pump()
                 } catch { self.fail(error) }
@@ -192,7 +195,7 @@ final class AudioStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
 
     private func fail(_ error: Error) {
         guard failure == nil else { return }
-        onFailure()
+        if !completed { onFailure(self) }
         failure = error
         transfer?.cancel()
         transfer = nil

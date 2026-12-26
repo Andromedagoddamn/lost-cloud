@@ -259,12 +259,11 @@ private final class LyricsSessionCache {
             searchedPrimary: true,
             searchedAll: false
         )
-        entries[trackID] = hydrated
-        order.append(trackID)
+        remember(hydrated, for: trackID)
         return hydrated
     }
 
-    func store(_ entry: Entry, for trackID: String) {
+    private func remember(_ entry: Entry, for trackID: String) {
         entries[trackID] = entry
         order.removeAll { $0 == trackID }
         order.append(trackID)
@@ -272,16 +271,14 @@ private final class LyricsSessionCache {
             let evicted = order.removeFirst()
             entries.removeValue(forKey: evicted)
         }
+    }
+
+    func store(_ entry: Entry, for trackID: String) {
+        remember(entry, for: trackID)
         if let active = entry.selected ?? entry.automatic,
            case .found(let document) = entry.results[active] {
             disk.save(CachedTrackLyrics(providerID: active.rawValue, document: document, savedAt: Date()), for: trackID)
         }
-    }
-
-    func remove(for trackID: String) {
-        entries.removeValue(forKey: trackID)
-        order.removeAll { $0 == trackID }
-        disk.remove(for: trackID)
     }
 }
 
@@ -302,10 +299,14 @@ struct LyricsScreen: View {
     @State private var isLoading = false
     @State private var follow = true
     @State private var refreshNonce = 0
-    @State private var forceRefreshPending = false
+    @State private var refreshTrackID: String?
+    @State private var loadedTrackID: String?
+    @State private var loadingID = UUID()
     @State private var dismissDragOffset: CGFloat = 0
 
-    private var activeProvider: LyricsProvider? { selected ?? automaticProvider }
+    private var activeProvider: LyricsProvider? {
+        loadedTrackID == player.current?.id ? (selected ?? automaticProvider) : nil
+    }
 
     private var activeDocument: LyricsDocument? {
         guard let source = activeProvider, case .found(let document) = results[source] else { return nil }
@@ -377,14 +378,14 @@ struct LyricsScreen: View {
                 .preferredColorScheme(.dark)
         }
         .task(id: "\(player.current?.id ?? "")-\(refreshNonce)") {
-            let force = forceRefreshPending
-            forceRefreshPending = false
-            await loadLyrics(forceRefresh: force)
+            guard !Task.isCancelled, let track = player.current else { return }
+            let force = refreshTrackID == track.id
+            refreshTrackID = nil
+            await loadLyrics(for: track, forceRefresh: force)
         }
-        .task(id: choosingProvider) {
-            if choosingProvider, !searchedAll, let track = player.current {
-                await fetchRemainingProviders(for: track)
-            }
+        .onChange(of: choosingProvider) { opened in
+            // An in-flight lookup already checks the picker before its second stage.
+            if opened && !isLoading && !searchedAll { refreshNonce += 1 }
         }
     }
 
@@ -504,7 +505,7 @@ struct LyricsScreen: View {
             HStack(spacing: 10) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    forceRefreshPending = true
+                    refreshTrackID = player.current?.id
                     refreshNonce += 1
                 } label: {
                     Text("Повторить")
@@ -539,6 +540,7 @@ struct LyricsScreen: View {
         VStack(spacing: 10) {
             LyricsScrubber(
                 player: player,
+                trackID: track.id,
                 sourceLabel: sourceCaption,
                 onTapSource: { choosingProvider = true }
             )
@@ -631,7 +633,7 @@ struct LyricsScreen: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Обновить") {
-                        forceRefreshPending = true
+                        refreshTrackID = player.current?.id
                         refreshNonce += 1
                     }
                 }
@@ -673,25 +675,23 @@ struct LyricsScreen: View {
 
     // MARK: - Staged Loading & Persistent Cache
 
-    private func loadLyrics(forceRefresh: Bool) async {
-        guard let track = player.current else { return }
+    private func loadLyrics(for track: Track, forceRefresh: Bool) async {
+        let requestID = UUID()
+        loadingID = requestID
+        loadedTrackID = track.id
+        isLoading = false
         follow = true
-
-        if forceRefresh {
-            LyricsSessionCache.shared.remove(for: track.id)
-            results = [:]
-            selected = nil
-            automaticProvider = nil
-            automaticRank = 0
-            searchedPrimary = false
-            searchedAll = false
-        } else if let cached = LyricsSessionCache.shared.entry(for: track.id) {
-            results = cached.results
+        let cached = LyricsSessionCache.shared.entry(for: track.id)
+        if let cached, !forceRefresh {
+            results = cached.results.filter { _, result in
+                if case .failed = result { return false }
+                return true
+            }
             selected = cached.selected
             automaticProvider = cached.automatic
             automaticRank = cached.automaticRank
-            searchedPrimary = cached.searchedPrimary
-            searchedAll = cached.searchedAll
+            searchedPrimary = cached.searchedPrimary && LyricsProvider.primary.allSatisfy { results[$0] != nil }
+            searchedAll = cached.searchedAll && results.count == LyricsProvider.allCases.count
             if activeDocument != nil && !choosingProvider { return }
             if searchedAll { return }
         } else {
@@ -704,7 +704,7 @@ struct LyricsScreen: View {
         }
 
         isLoading = true
-        defer { isLoading = false }
+        defer { if loadingID == requestID { isLoading = false } }
 
         // Stage 1: Query only the top 3 fast/high-quality providers first.
         if !searchedPrimary {
@@ -728,22 +728,14 @@ struct LyricsScreen: View {
             await queryProviders(remaining, for: track)
             guard !Task.isCancelled, player.current?.id == track.id else { return }
         }
-        searchedAll = true
-        persistCache()
-    }
-
-    private func fetchRemainingProviders(for track: Track) async {
-        let remaining = LyricsProvider.allCases.filter { results[$0] == nil }
-        guard !remaining.isEmpty else {
-            searchedAll = true
-            persistCache()
-            return
+        // Preserve the last working offline text if refreshing found no replacement.
+        if forceRefresh, activeDocument == nil, let cached,
+           let source = cached.selected ?? cached.automatic, case .found = cached.results[source] {
+            results[source] = cached.results[source]
+            selected = source
+            automaticProvider = source
+            automaticRank = qualityRank(of: source)
         }
-        isLoading = true
-        defer { isLoading = false }
-        await queryProviders(remaining, for: track)
-        guard !Task.isCancelled, player.current?.id == track.id else { return }
-        searchedPrimary = true
         searchedAll = true
         persistCache()
     }
@@ -777,7 +769,7 @@ struct LyricsScreen: View {
     }
 
     private func persistCache() {
-        guard let trackID = player.current?.id else { return }
+        guard let trackID = loadedTrackID, player.current?.id == trackID, activeDocument != nil else { return }
         LyricsSessionCache.shared.store(
             .init(
                 results: results,
@@ -1260,16 +1252,18 @@ private struct LyricsLoadingSkeleton: View {
 private struct LyricsScrubber: View {
     @ObservedObject var player: PlayerStore
     @ObservedObject private var clock: PlaybackClock
+    let trackID: String
     let sourceLabel: String
     let onTapSource: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragging = false
-    @State private var dragProgress: Double = 0
+    @GestureState private var dragProgress: Double? = nil
+    private var dragging: Bool { dragProgress != nil }
 
-    init(player: PlayerStore, sourceLabel: String, onTapSource: @escaping () -> Void) {
+    init(player: PlayerStore, trackID: String, sourceLabel: String, onTapSource: @escaping () -> Void) {
         self.player = player
         self.clock = player.clock
+        self.trackID = trackID
         self.sourceLabel = sourceLabel
         self.onTapSource = onTapSource
     }
@@ -1278,7 +1272,7 @@ private struct LyricsScrubber: View {
         TimelineView(.animation(minimumInterval: dragging ? nil : 0.10, paused: !player.isPlaying && !dragging)) { _ in
             let duration = player.duration.isFinite ? max(0, player.duration) : 0
             let rawPosition = duration > 0
-                ? min(duration, max(0, dragging ? dragProgress * duration : player.displayPosition))
+                ? min(duration, max(0, dragProgress.map { $0 * duration } ?? player.displayPosition))
                 : 0
             let fraction = duration > 0 ? min(1, max(0, rawPosition / duration)) : 0
 
@@ -1298,18 +1292,14 @@ private struct LyricsScrubber: View {
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard duration > 0 else { return }
-                                if !dragging {
-                                    dragging = true
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                }
-                                dragProgress = min(1, max(0, Double(value.location.x / width)))
+                            .updating($dragProgress) { value, progress, _ in
+                                guard duration > 0, player.current?.id == trackID else { return }
+                                if progress == nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                                progress = min(1, max(0, Double(value.location.x / width)))
                             }
                             .onEnded { value in
-                                guard duration > 0 else { dragging = false; return }
+                                guard duration > 0, player.current?.id == trackID else { return }
                                 let finalFraction = min(1, max(0, Double(value.location.x / width)))
-                                dragging = false
                                 player.seek(finalFraction * duration)
                             }
                     )
@@ -1320,7 +1310,7 @@ private struct LyricsScrubber: View {
                 .accessibilityLabel("Позиция воспроизведения")
                 .accessibilityValue("\(timeString(rawPosition)) из \(timeString(duration))")
                 .accessibilityAdjustableAction { direction in
-                    guard duration > 0 else { return }
+                    guard duration > 0, player.current?.id == trackID else { return }
                     let step = max(5, duration * 0.05)
                     switch direction {
                     case .increment: player.seek(min(duration, rawPosition + step))

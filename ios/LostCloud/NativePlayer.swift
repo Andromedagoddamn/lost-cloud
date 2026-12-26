@@ -37,7 +37,6 @@ private final class PlaybackDeck: @unchecked Sendable {
     let track: Track
     let isDirect: Bool
     var stream: AudioStream?
-    let streamToken: UUID
     var mixTask: Task<Void, Never>?
     var prerolled = false
 
@@ -49,11 +48,10 @@ private final class PlaybackDeck: @unchecked Sendable {
     var standbyStatusObserver: NSKeyValueObservation?
     private var tornDown = false
 
-    init(track: Track, isDirect: Bool, stream: AudioStream?, streamToken: UUID) {
+    init(track: Track, isDirect: Bool, stream: AudioStream?) {
         self.track = track
         self.isDirect = isDirect
         self.stream = stream
-        self.streamToken = streamToken
     }
 
     deinit {
@@ -173,7 +171,11 @@ final class PlayerStore: ObservableObject {
             } else {
                 preloadTask?.cancel()
                 preloadTask = nil
-                prunePreloadStreams(keeping: standbyDeck.map { [$0.track.id] } ?? [])
+                if let standby = standbyDeck, !isOffline(standby.track) {
+                    standby.teardown()
+                    standbyDeck = nil
+                }
+                prunePreloadStreams(keeping: [])
             }
         }
     }
@@ -351,6 +353,7 @@ final class PlayerStore: ObservableObject {
         standbyDeck = nil
         pinnedStreams.removeAll()
         pendingPins.removeAll()
+        savingRemoteTrackIDs.removeAll()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         current = nil
         artwork = nil
@@ -406,7 +409,14 @@ final class PlayerStore: ObservableObject {
         let sessionURL = Self.sessionFileURL(for: store.serverURL)
         let savedSession: QueueSessionSnapshot<Track>? = (try? Data(contentsOf: sessionURL))
             .flatMap { try? JSONDecoder().decode(QueueSessionSnapshot<Track>.self, from: $0) }
-            .flatMap { $0.server == serverString ? $0.sanitized() : nil }
+            .flatMap { session in
+                guard session.server == serverString else { return nil }
+                // The lightweight position checkpoint is written immediately.
+                // The much larger queue file may still be one skip behind.
+                guard let checkpoint else { return session.sanitized() }
+                guard let index = session.queue.firstIndex(where: { $0.id == checkpoint.track.id }) else { return nil }
+                return session.sanitized(preferredIndex: index)
+            }
 
         guard savedSession != nil || checkpoint != nil else { return }
 
@@ -417,6 +427,7 @@ final class PlayerStore: ObservableObject {
         isRestoring = true
         defer { isRestoring = false }
 
+        let track: Track
         if let session = savedSession {
             queue = session.queue
             queueIndex = session.queueIndex
@@ -425,30 +436,25 @@ final class PlayerStore: ObservableObject {
             shuffleHistory = session.shuffleHistory
             shufflePosition = session.shufflePosition
             shuffleRemaining = session.shuffleRemaining
-            let track = session.queue[session.queueIndex]
-            current = track
-            if let checkpoint, checkpoint.track.id == track.id {
-                elapsed = max(0, checkpoint.position)
-            } else {
-                elapsed = 0
-            }
-            duration = Self.validDuration(track.duration) ?? 0
-            itemGeneration = UUID()
-            restoredPosition = elapsed
-            loadArtwork(for: track, generation: itemGeneration)
-            updateNowPlaying()
+            track = session.queue[session.queueIndex]
         } else if let saved = checkpoint {
-            queue = [saved.track]
+            track = saved.track
+            queue = [track]
             queueIndex = 0
-            current = saved.track
-            elapsed = max(0, saved.position)
-            duration = Self.validDuration(saved.track.duration) ?? 0
-            itemGeneration = UUID()
-            // Restoring a paused session must not download a song on launch.
-            restoredPosition = elapsed
-            loadArtwork(for: saved.track, generation: itemGeneration)
-            updateNowPlaying()
+            resetShuffle()
+        } else {
+            return
         }
+        current = track
+        duration = Self.validDuration(track.duration) ?? 0
+        elapsed = max(0, checkpoint?.position ?? 0)
+        reachedEnd = duration > 0 && elapsed >= duration
+        if reachedEnd { elapsed = duration }
+        itemGeneration = UUID()
+        // Restoring a paused session must not download a song on launch.
+        restoredPosition = elapsed
+        loadArtwork(for: track, generation: itemGeneration)
+        updateNowPlaying()
     }
 
     private static func sessionFileURL(for server: URL) -> URL {
@@ -520,7 +526,7 @@ final class PlayerStore: ObservableObject {
 
     /// A manual next ignores repeat-one; repeat-all wraps at the end.
     func next() {
-        advance(automatically: false)
+        advance(automatically: false, autoplay: isPlaying || wantsPlayback)
     }
 
     /// Restarts the current track after three seconds; otherwise goes back in history.
@@ -533,11 +539,11 @@ final class PlayerStore: ObservableObject {
         if shuffle {
             guard shufflePosition > 0 else { seek(0); return }
             shufflePosition -= 1
-            startTrack(at: shuffleHistory[shufflePosition], allowStandbyPromotion: true)
+            startTrack(at: shuffleHistory[shufflePosition], allowStandbyPromotion: true, autoplay: isPlaying || wantsPlayback)
         } else if index > 0 {
-            startTrack(at: index - 1, allowStandbyPromotion: true)
+            startTrack(at: index - 1, allowStandbyPromotion: true, autoplay: isPlaying || wantsPlayback)
         } else if repeatMode == .all && queue.count > 1 {
-            startTrack(at: queue.count - 1, allowStandbyPromotion: true)
+            startTrack(at: queue.count - 1, allowStandbyPromotion: true, autoplay: isPlaying || wantsPlayback)
         } else {
             seek(0)
         }
@@ -645,32 +651,28 @@ final class PlayerStore: ObservableObject {
     /// Downloads a complete, locally playable copy. Errors are exposed in errorMessage.
     /// Multiple requests for the same track share one job.
     func download(_ track: Track, using store: LibraryStore) async {
-        switchServer(to: store.serverURL)
+        let server = store.serverURL
+        switchServer(to: server)
+        await offlineLoadTask?.value
+        guard !Task.isCancelled, store.serverURL == server, serverURL == server else { return }
         if isOffline(track) { pin(track); return }
         if let job = downloads[track.id] {
             pendingPins.insert(track.id)
+            downloadingIDs.insert(track.id)
             await job.task.value
             return
         }
         if pinnedStreams[track.id] != nil { return }
-        if let active = activeDeck, active.track.id == track.id, let stream = active.stream {
-            pinnedStreams[track.id] = stream
-            pendingPins.insert(track.id)
-            downloadingIDs.insert(track.id)
-            return
+        let candidates = [activeDeck, standbyDeck].compactMap { deck -> AudioStream? in
+            guard let deck, deck.track.id == track.id else { return nil }
+            return deck.stream
         }
-        if let standby = standbyDeck, standby.track.id == track.id, let stream = standby.stream {
+        let stream = candidates.first(where: { $0.acceptsSave }) ?? preloadStreams[track.id]
+        if let stream, stream.acceptsSave {
             pinnedStreams[track.id] = stream
             pendingPins.insert(track.id)
             downloadingIDs.insert(track.id)
             stream.warm()
-            return
-        }
-        if let preloading = preloadStreams[track.id] {
-            pinnedStreams[track.id] = preloading
-            pendingPins.insert(track.id)
-            downloadingIDs.insert(track.id)
-            preloading.warm()
             return
         }
         await save(track, endpoint: store.url("/api/audio"), server: store.serverURL, received: nil, automaticOverride: false)
@@ -710,13 +712,19 @@ final class PlayerStore: ObservableObject {
                 }
             }
             do {
+                await self?.offlineLoadTask?.value
+                try Task.checkCancellation()
+                if self?.isOffline(track) == true {
+                    if !automatic || self?.pendingPins.contains(id) == true { self?.pin(track) }
+                    return
+                }
                 var entry = try await Self.prepareDownload(track: track, source: source, cover: cover, stage: stage, received: received)
                 try Task.checkCancellation()
                 guard let self = self, self.downloads[id]?.id == jobID else { return }
                 let destination = directory.appendingPathComponent(Self.fileKey(id), isDirectory: true)
                 let markAutomatic = automatic && !self.pendingPins.contains(id)
                 let limit = Self.audioLimit
-                let bytes: Int64 = try await Task.detached(priority: .utility) {
+                let bytes: Int64 = try await Task.detached(priority: .utility) { [entry] in
                     let size = Int64(Self.fileSize(stage.appendingPathComponent(entry.audioFile)))
                     if markAutomatic {
                         guard size <= limit else { throw CancellationError() }
@@ -738,6 +746,8 @@ final class PlayerStore: ObservableObject {
                 if entry.automatic == true {
                     self.automaticSizes[id] = bytes
                     self.lastUse[id] = Date()
+                    // A manual save may have arrived while the file was being committed.
+                    if self.pendingPins.contains(id) { self.pin(track) }
                     self.trimAutomatic(keeping: id)
                 }
                 self.offlineIDs.insert(id)
@@ -934,14 +944,11 @@ final class PlayerStore: ObservableObject {
             deferredStartTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
                 guard let self, !Task.isCancelled, self.itemGeneration == generation,
-                      self.wantsPlayback, let ep = self.audioEndpoint else { return }
-                self.restoredPosition = nil
-                let deck = self.buildDeck(for: track, endpoint: ep, direct: false)
-                deck.player.volume = 1.0
-                self.activeDeck = deck
-                self.attachActiveObservers(to: deck)
+                      self.wantsPlayback, self.audioEndpoint != nil else { return }
+                // A seek during the debounce window updates restoredPosition.
+                // Use the normal resume path to honor it and reuse any ready standby.
+                self.deferredStartTask = nil
                 self.resume()
-                self.refreshLookahead()
             }
             return
         }
@@ -1005,7 +1012,7 @@ final class PlayerStore: ObservableObject {
             activeDeck?.teardown()
             activeDeck = deck
             attachActiveObservers(to: deck)
-            if position > 0 { seek(position) }
+            if position > 0 && !reachedEnd { seek(position) }
             refreshLookahead()
         }
         guard let deck = activeDeck, deck.player.currentItem != nil else { return }
@@ -1347,6 +1354,8 @@ final class PlayerStore: ObservableObject {
         }
 
         let nextTrack = queue[nextIdx]
+        // Creating even a paused AVPlayerItem can trigger network requests.
+        guard preloadEnabled || isOffline(nextTrack) else { return }
 
         // Avoid opening a duplicate network stream against the currently streaming track in repeat-one;
         // once the active stream finishes caching to disk, `offlineDidBecomeAvailable` will build standby.
@@ -1371,6 +1380,11 @@ final class PlayerStore: ObservableObject {
                 Task { @MainActor [weak self, weak deck, weak standbyItem] in
                     guard let self, let deck, let item = standbyItem, self.standbyDeck === deck else { return }
                     if item.status == .failed && !deck.isDirect, let ep = self.audioEndpoint {
+                        guard self.preloadEnabled else {
+                            deck.teardown()
+                            self.standbyDeck = nil
+                            return
+                        }
                         // Fallback to direct URL asset if byte-range loading failed on standby.
                         deck.teardown()
                         let fallback = self.buildDeck(for: nextTrack, endpoint: ep, direct: true, startWarmingStream: false)
@@ -1415,8 +1429,6 @@ final class PlayerStore: ObservableObject {
         prunePreloadStreams(keeping: allowedIDs)
 
         guard !upcomingTracks.isEmpty, let server = serverURL else { return }
-        let audioPreloadEnabled = preloadEnabled
-
         preloadTask = Task { @MainActor [weak self] in
             // Debounce prevents AVPlayer/network churn when the user rapidly swipes covers.
             do { try await Task.sleep(nanoseconds: 420_000_000) } catch { return }
@@ -1426,6 +1438,7 @@ final class PlayerStore: ObservableObject {
                 self.prepareStandbyDeck(currentIndex: currentIndex, endpoint: endpoint)
             }
 
+            guard self.preloadEnabled else { return }
             // Warm full-size covers for upcoming tracks (and immediate previous neighbor) for smooth swiping.
             for track in upcomingTracks {
                 guard !Task.isCancelled, self.serverURL == server else { return }
@@ -1436,7 +1449,7 @@ final class PlayerStore: ObservableObject {
                 }
             }
 
-            guard audioPreloadEnabled && (self.wantsPlayback || self.isPlaying) else { return }
+            guard self.wantsPlayback || self.isPlaying else { return }
 
             // Preload upcoming audio tracks sequentially (+1 -> +2 -> +3) so Track +1 gets
             // 100% of available bandwidth before Track +2 begins.
@@ -1459,11 +1472,11 @@ final class PlayerStore: ObservableObject {
         let loader: AudioStream
         if let existing = preloadStreams[track.id] {
             loader = existing
-        } else if let standby = standbyDeck, standby.track.id == track.id, let standbyStream = standby.stream {
+        } else if let standby = standbyDeck, standby.track.id == track.id, let standbyStream = standby.stream, standbyStream.acceptsSave {
             preloadStreams[track.id] = standbyStream
             loader = standbyStream
         } else {
-            guard let created = makeAudioStream(for: track, endpoint: endpoint, server: server, token: UUID(), isPreload: true) else {
+            guard let created = makeAudioStream(for: track, endpoint: endpoint, server: server, isPreload: true) else {
                 return
             }
             preloadStreams[track.id] = created
@@ -1518,28 +1531,29 @@ final class PlayerStore: ObservableObject {
         for track: Track,
         endpoint: URL,
         server: URL,
-        token: UUID,
         isPreload: Bool
     ) -> AudioStream? {
         let source = audioURL(track.id, endpoint: endpoint)
-        return try? AudioStream(source: source, onFailure: { [weak self] in
+        return try? AudioStream(source: source, onFailure: { [weak self] stream in
             Task { @MainActor [weak self] in
-                await self?.streamFailed(track, server: server, endpoint: endpoint, token: token, isPreload: isPreload)
+                await self?.streamFailed(track, server: server, endpoint: endpoint, stream: stream, isPreload: isPreload)
             }
-        }, completion: { [weak self] url, response in
+        }, completion: { [weak self] stream, url, response in
             // Hard link before returning to the loader so a skip cannot
             // delete the completed bytes before the main actor sees them.
             let copy = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
             do { try FileManager.default.linkItem(at: url, to: copy) } catch {
                 Task { @MainActor [weak self] in
-                    await self?.streamFailed(track, server: server, endpoint: endpoint, token: token, isPreload: isPreload)
+                    await self?.streamFailed(track, server: server, endpoint: endpoint, stream: stream, isPreload: isPreload)
                 }
                 return
             }
             Task { @MainActor [weak self] in
                 guard let self, self.serverURL == server else { try? FileManager.default.removeItem(at: copy); return }
-                self.pinnedStreams.removeValue(forKey: track.id)
-                if self.preloadStreams.removeValue(forKey: track.id) != nil {
+                stream.acceptsSave = false
+                if self.pinnedStreams[track.id] === stream { self.pinnedStreams.removeValue(forKey: track.id) }
+                if self.preloadStreams[track.id] === stream {
+                    self.preloadStreams.removeValue(forKey: track.id)
                     self.resumePreloadWaiters(for: track.id)
                 }
                 await self.save(track, endpoint: endpoint, server: server, received: (copy, response))
@@ -1553,7 +1567,6 @@ final class PlayerStore: ObservableObject {
         direct: Bool,
         startWarmingStream: Bool = false
     ) -> PlaybackDeck {
-        let token = UUID()
         let source = audioURL(track.id, endpoint: endpoint)
         let asset: AVURLAsset
         var deckStream: AudioStream?
@@ -1575,7 +1588,7 @@ final class PlayerStore: ObservableObject {
                   downloads[track.id] == nil,
                   pinnedStreams[track.id] == nil,
                   !preloadFailedIDs.contains(track.id),
-                  let loader = makeAudioStream(for: track, endpoint: endpoint, server: server, token: token, isPreload: startWarmingStream) {
+                  let loader = makeAudioStream(for: track, endpoint: endpoint, server: server, isPreload: startWarmingStream) {
             deckStream = loader
             if startWarmingStream {
                 preloadStreams[track.id] = loader
@@ -1588,7 +1601,7 @@ final class PlayerStore: ObservableObject {
 
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 12
-        let deck = PlaybackDeck(track: track, isDirect: direct, stream: deckStream, streamToken: token)
+        let deck = PlaybackDeck(track: track, isDirect: direct, stream: deckStream)
         deck.player.replaceCurrentItem(with: item)
         deck.mixTask = Task { [weak deck, weak item] in
             guard let audio = try? await asset.loadTracks(withMediaType: .audio).first,
@@ -1671,6 +1684,7 @@ final class PlayerStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, let item else { return }
                 if self.activeDeck?.player.currentItem === item {
+                    guard self.wantsPlayback, !self.interrupted else { return }
                     self.advance(automatically: true)
                 } else if self.outgoingDeck?.player.currentItem === item {
                     // Outgoing crossfade track ended naturally; release it while letting incoming finish its ramp.
@@ -1782,12 +1796,13 @@ final class PlayerStore: ObservableObject {
             updateRemoteSaveState()
             return
         }
+        let server = library.serverURL
         savingRemoteTrackIDs.insert(track.id)
         updateRemoteSaveState()
         Task { [weak self, weak library] in
-            guard let library else { return }
+            guard let library, library.serverURL == server else { return }
             await library.save(track)
-            guard let self else { return }
+            guard let self, self.serverURL == server else { return }
             self.savingRemoteTrackIDs.remove(track.id)
             self.updateRemoteSaveState()
         }
@@ -2041,16 +2056,19 @@ final class PlayerStore: ObservableObject {
         return components.url!
     }
 
-    private func streamFailed(_ track: Track, server: URL, endpoint: URL, token: UUID, isPreload: Bool) async {
+    private func streamFailed(_ track: Track, server: URL, endpoint: URL, stream: AudioStream, isPreload: Bool) async {
+        stream.acceptsSave = false
         guard serverURL == server else { return }
-        let wasPreloading = preloadStreams.removeValue(forKey: track.id) != nil
+        let wasPreloading = preloadStreams[track.id] === stream
         if wasPreloading {
+            preloadStreams.removeValue(forKey: track.id)
             preloadFailedIDs.insert(track.id)
             resumePreloadWaiters(for: track.id)
         }
-        if pinnedStreams.removeValue(forKey: track.id) != nil {
+        if pinnedStreams[track.id] === stream {
+            pinnedStreams.removeValue(forKey: track.id)
             await save(track, endpoint: endpoint, server: server, received: nil, automaticOverride: false)
-        } else if isPreload && preloadEnabled && !isOffline(track) {
+        } else if wasPreloading && isPreload && preloadEnabled && !isOffline(track) {
             // If server lacked HTTP 206 byte ranges during preload, quietly cache via full download.
             await save(track, endpoint: endpoint, server: server, received: nil, automaticOverride: true)
         }
