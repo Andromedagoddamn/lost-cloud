@@ -33,6 +33,7 @@ final class PlaybackRowState: ObservableObject {
 private final class PlaybackDeck: @unchecked Sendable {
     let id = UUID()
     let player = AVPlayer()
+    let meter = LCPlaybackMeter()
     let track: Track
     let isDirect: Bool
     var stream: AudioStream?
@@ -40,6 +41,7 @@ private final class PlaybackDeck: @unchecked Sendable {
     var mixTask: Task<Void, Never>?
     var prerolled = false
 
+    var fadeBoundary: Any?
     var timeObserver: Any?
     var timeControlObserver: NSKeyValueObservation?
     var statusObserver: NSKeyValueObservation?
@@ -58,7 +60,15 @@ private final class PlaybackDeck: @unchecked Sendable {
         teardown()
     }
 
+    func clearFadeBoundary() {
+        if let fadeBoundary {
+            player.removeTimeObserver(fadeBoundary)
+            self.fadeBoundary = nil
+        }
+    }
+
     func detachActiveObservers() {
+        clearFadeBoundary()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -134,15 +144,25 @@ final class PlayerStore: ObservableObject {
             persistQueueSnapshot()
         }
     }
+    @Published var fadeCurves = FadeCurves.load() {
+        didSet {
+            if let data = try? JSONEncoder().encode(fadeCurves) {
+                UserDefaults.standard.set(data, forKey: FadeCurves.key)
+            }
+        }
+    }
     @Published var crossfadeSeconds: Double {
         didSet {
             let clamped = PlaybackSettings.clampCrossfade(crossfadeSeconds)
             if crossfadeSeconds != clamped {
                 crossfadeSeconds = clamped
-                return
+            }
+            guard clamped != oldValue else { return }
+            if clamped == 0 && oldValue > 0 {
+                UserDefaults.standard.set(oldValue, forKey: PlaybackSettings.lastCrossfadeKey)
             }
             UserDefaults.standard.set(clamped, forKey: PlaybackSettings.crossfadeKey)
-            refreshLookahead()
+            if let activeDeck { scheduleFadeBoundary(for: activeDeck) }
         }
     }
     @Published var preloadEnabled: Bool {
@@ -1122,6 +1142,25 @@ final class PlayerStore: ObservableObject {
     }
 
     /// Smoothly overlaps the ending track with the pre-warmed next track using an equal-power curve.
+    // The quarter-second UI clock cannot resolve short overlaps. AVPlayer
+    // calls this observer as playback crosses the requested media time.
+    private func scheduleFadeBoundary(for deck: PlaybackDeck) {
+        deck.clearFadeBoundary()
+        let overlap = CrossfadeMath.effectiveDuration(configured: crossfadeSeconds, trackDuration: duration)
+        guard overlap > 0 else { return }
+        let start = duration - overlap
+        let time = CMTime(seconds: start, preferredTimescale: 60_000)
+        deck.fadeBoundary = deck.player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) {
+            [weak self, weak deck] in
+            Task { @MainActor [weak self, weak deck] in
+                guard let self, let deck, self.activeDeck === deck else { return }
+                let position = deck.player.currentTime().seconds
+                guard position.isFinite, position >= start - 0.001 else { return }
+                self.beginCrossfadeIfReady(at: max(start, position))
+            }
+        }
+    }
+
     private func beginCrossfadeIfReady(at position: Double) {
         guard wantsPlayback, isPlaying, outgoingDeck == nil, pendingSeek == nil,
               let outgoing = activeDeck, let currentIdx = queueIndex, queue.indices.contains(currentIdx),
@@ -1170,7 +1209,7 @@ final class PlayerStore: ObservableObject {
         }
 
         let effective = CrossfadeMath.effectiveDuration(configured: crossfadeSeconds, trackDuration: duration)
-        let remaining = max(0.35, min(effective, duration - position))
+        let remaining = max(PlaybackSettings.crossfadeStep, min(effective, duration - position))
 
         outgoing.detachActiveObservers()
         incoming.player.volume = 0
@@ -1202,12 +1241,13 @@ final class PlayerStore: ObservableObject {
 
         outgoingDeck = outgoing
         outgoingStartVolume = max(0.01, outgoing.player.volume)
-        fadeDuration = max(0.05, duration)
+        fadeDuration = max(PlaybackSettings.crossfadeStep, duration)
         fadeStartedAt = ProcessInfo.processInfo.systemUptime
         fadeIsCrossfade = isCrossfade
 
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(40), leeway: .milliseconds(8))
+        let interval = max(1, min(10, Int(fadeDuration * 1000 / 10)))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(interval), leeway: .microseconds(500))
         timer.setEventHandler { [weak self] in
             self?.stepFade()
         }
@@ -1215,12 +1255,27 @@ final class PlayerStore: ObservableObject {
         timer.resume()
     }
 
-    private func stepFade() {
+    private var fadeProgress: Double {
         let now = ProcessInfo.processInfo.systemUptime
-        let progress = min(1.0, max(0.0, (now - fadeStartedAt) / max(0.05, fadeDuration)))
+        return min(1.0, max(0.0, (now - fadeStartedAt) / fadeDuration))
+    }
+
+    /// Pulled only by the visible liquid control. No per-frame PlayerStore publications.
+    func takeTransitionLevels() -> (current: Double, next: Double, progress: Double?) {
+        guard isPlaying, let activeDeck else { return (0, 0, nil) }
+        let active = activeDeck.meter.takeLevel()
+        guard fadeIsCrossfade, let outgoingDeck else { return (Double(active), 0, nil) }
+        let progress = fadeProgress
+        let gains = fadeCurves.gains(progress: progress)
+        return (Double(outgoingDeck.meter.takeLevel() * outgoingStartVolume * gains.outgoing),
+                Double(active * gains.incoming), progress)
+    }
+
+    private func stepFade() {
+        let progress = fadeProgress
 
         if fadeIsCrossfade {
-            let gains = CrossfadeMath.equalPowerGains(progress: progress)
+            let gains = fadeCurves.gains(progress: progress)
             outgoingDeck?.player.volume = outgoingStartVolume * gains.outgoing
             activeDeck?.player.volume = gains.incoming
         } else {
@@ -1538,7 +1593,7 @@ final class PlayerStore: ObservableObject {
         deck.mixTask = Task { [weak deck, weak item] in
             guard let audio = try? await asset.loadTracks(withMediaType: .audio).first,
                   !Task.isCancelled, let deck, let item, deck.player.currentItem === item else { return }
-            item.audioMix = LCMakeAudioMix(audio)
+            item.audioMix = LCMakeAudioMix(audio, deck.meter)
         }
         return deck
     }
@@ -1596,10 +1651,11 @@ final class PlayerStore: ObservableObject {
                 Task { @MainActor [weak self, weak deck, weak item] in
                     guard let self, let deck, let item,
                           self.activeDeck === deck, deck.player.currentItem === item else { return }
-                    if let value = Self.validDuration(item.duration.seconds), abs(self.duration - value) > 0.05 {
+                    if let value = Self.validDuration(item.duration.seconds), self.duration != value {
                         self.duration = value
                         self.updateNowPlaying()
                     }
+                    self.scheduleFadeBoundary(for: deck)
                 }
             }
         }

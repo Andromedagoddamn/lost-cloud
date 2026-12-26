@@ -291,6 +291,7 @@ struct LyricsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    let oled: Bool
     @State var choosingProvider: Bool
     @State private var results: [LyricsProvider: LyricsResult] = [:]
     @State private var selected: LyricsProvider?
@@ -317,7 +318,9 @@ struct LyricsScreen: View {
 
     var body: some View {
         ZStack {
-            if let track = player.current {
+            if oled {
+                Color.black.ignoresSafeArea()
+            } else if let track = player.current {
                 LyricsBackdrop(track: track, library: library, player: player, isPlaying: player.isPlaying)
                     .ignoresSafeArea()
             } else {
@@ -619,6 +622,7 @@ struct LyricsScreen: View {
                     }
                 }
             }
+            .screenCanvas()
             .navigationTitle("Источники текста")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

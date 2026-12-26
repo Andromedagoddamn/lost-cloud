@@ -2,6 +2,14 @@
 #import <MediaToolbox/MediaToolbox.h>
 #include <stdatomic.h>
 #include "EqualizerDSP.h"
+#include "PlaybackLevel.h"
+
+@implementation LCPlaybackMeter {
+    @public LCLevelSample _sample;
+    @private LCLevelHold _hold;
+}
+- (float)takeLevel { return LCTakeLevel(&_sample, &_hold, NSProcessInfo.processInfo.systemUptime); }
+@end
 
 // One player in the app. A single atomic read gives every render block a
 // consistent preset without locking or touching Swift or Objective-C objects.
@@ -15,21 +23,34 @@ void LCSetEqualizer(int bass, int lowMid, int mid, int highMid, int treble) {
 }
 
 typedef struct {
+    CFTypeRef meterOwner;
+    LCLevelSample *level;
     LCFilter filter;
     unsigned bytes;
 } TapState;
 
 static void tapInit(MTAudioProcessingTapRef tap, void *client, void **storage) {
-    *storage = calloc(1, sizeof(TapState));
+    TapState *s = calloc(1, sizeof(TapState));
+    *storage = s;
+    if (!s) return;
+    // The tap can outlive the deck. Keep the owner alive until tapFinalize,
+    // with just a C pointer in the real-time processing path.
+    s->meterOwner = CFRetain(client);
+    LCPlaybackMeter *meter = (__bridge LCPlaybackMeter *)client;
+    s->level = &meter->_sample;
 }
 static void tapFinalize(MTAudioProcessingTapRef tap) {
-    free(MTAudioProcessingTapGetStorage(tap));
+    TapState *s = MTAudioProcessingTapGetStorage(tap);
+    if (!s) return;
+    CFRelease(s->meterOwner);
+    free(s);
 }
 static void tapPrepare(MTAudioProcessingTapRef tap, CMItemCount frames,
                        const AudioStreamBasicDescription *format) {
     TapState *s = MTAudioProcessingTapGetStorage(tap);
     if (!s) return;
-    memset(s, 0, sizeof(*s));
+    memset(&s->filter, 0, sizeof(s->filter));
+    s->bytes = 0;
     if (format->mFormatID != kAudioFormatLinearPCM || format->mSampleRate < 8000 ||
         format->mChannelsPerFrame > LCChannels) return;
     if ((format->mFormatFlags & kAudioFormatFlagIsFloat) && format->mBitsPerChannel == 32)
@@ -53,7 +74,9 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount count,
     if ((flags | *outFlags) & kMTAudioProcessingTapFlag_StartOfStream)
         memset(f->delay, 0, sizeof(f->delay));
     LCConfigure(f, atomic_load(&preset));
-    if (LCIsBypassed(f)) return;
+    int measure = LCNeedsLevel(s->level);
+    int bypass = LCIsBypassed(f);
+    if (bypass && !measure) return;
     unsigned channels = 0;
     for (unsigned b = 0; b < buffers->mNumberBuffers; ++b) {
         AudioBuffer buf = buffers->mBuffers[b];
@@ -61,6 +84,15 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount count,
         if (!buf.mData || channels > LCChannels ||
             buf.mDataByteSize < *written * buf.mNumberChannels * s->bytes) return;
     }
+    if (measure && channels) {
+        float power = 0;
+        for (unsigned b = 0; b < buffers->mNumberBuffers; ++b) {
+            AudioBuffer buf = buffers->mBuffers[b];
+            power += buf.mNumberChannels * LCMeanPower(buf.mData, (size_t)*written, buf.mNumberChannels, s->bytes);
+        }
+        LCPublishPower(s->level, power / channels);
+    }
+    if (bypass) return;
     // Fast SIMD paths for standard stereo float32 (planar or interleaved)
     if (s->bytes == 4 && channels == 2) {
         if (buffers->mNumberBuffers == 2 &&
@@ -94,11 +126,11 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount count,
     }
 }
 
-AVAudioMix *LCMakeAudioMix(AVAssetTrack *track) {
+AVAudioMix *LCMakeAudioMix(AVAssetTrack *track, LCPlaybackMeter *meter) {
     MTAudioProcessingTapCallbacks callbacks;
     memset(&callbacks, 0, sizeof(callbacks));
     callbacks.version = kMTAudioProcessingTapCallbacksVersion_0;
-    callbacks.clientInfo = NULL;
+    callbacks.clientInfo = (__bridge void *)meter;
     callbacks.init = tapInit;
     callbacks.finalize = tapFinalize;
     callbacks.prepare = tapPrepare;

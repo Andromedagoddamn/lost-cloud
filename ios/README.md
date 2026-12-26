@@ -2,6 +2,10 @@
 
 Нативный клиент на SwiftUI, UIKit и AVFoundation. Он подключается к API существующего сервера LostCloud и не встраивает веб-интерфейс или Python-сервер. По умолчанию выбран `http://127.0.0.1:8765`; изменить адрес можно в настройках. Укажите в настройках адрес вашего сервера, доступный устройству. Приложение использует ранее сохранённый адрес, если оно установлено поверх предыдущей версии.
 
+## Версия 2.7 (24)
+
+Тёмная тема использует чёрный фон OLED. В разделе «Звук» → «Переходы» сдвигайте дорожки одним или двумя пальцами. Верхняя ручка задаёт затухание, нижняя регулирует вступление следующего трека. Нажмите на время для ввода от 0 до 12 секунд с точностью 0,01 с. Ноль отключает наложение. Контуры дорожек схематические. Кривые и время сохраняются на устройстве для обеих тем.
+
 ## Возможности
 
 Медиатека, локальный поиск с исправлением раскладки и небольших опечаток, сортировка, поиск SoundCloud, страницы исполнителей, добавление и удаление треков из архива, синхронизация и её история. Нативный плеер поддерживает очередь, экран блокировки, фоновое аудио, перемотку, повтор и перемешивание. Можно скачать воспроизводимый устройством файл и обложку в приложение: они и сохранённый каталог остаются доступны без сети. Синхронизируются события статистики прослушиваний; неотправленные события ожидают связи с тем же сервером. Есть графики прослушиваний и добавлений, пятиполосный эквалайзер на устройстве и мониторинг голоса для караоке.
@@ -51,12 +55,15 @@ zip -qry LostCloud-unsigned.ipa Payload
 
 ## Проверки аудио
 
-Из каталога ios можно запустить два теста без симулятора.
+Эти тесты можно запустить из каталога ios без симулятора.
 
 ```sh
 swiftc LostCloud/AudioRanges.swift Tests/AudioRangesTests.swift -o /tmp/lc-ranges && /tmp/lc-ranges
 swiftc LostCloud/LyricsModel.swift Tests/LyricsTests.swift -o /tmp/lc-lyrics && /tmp/lc-lyrics
 swiftc LostCloud/PlaybackPlanner.swift Tests/PlaybackPlannerTests.swift -o /tmp/lc-planner && /tmp/lc-planner
+swiftc LostCloud/LiquidMotion.swift Tests/LiquidMotionTests.swift -o /tmp/lc-liquid && /tmp/lc-liquid
+swiftc LostCloud/EqualizerSettings.swift Tests/EqualizerSettingsTests.swift -o /tmp/lc-settings && /tmp/lc-settings
+cc -std=c11 -O2 Tests/PlaybackLevelTests.c -lm -o /tmp/lc-level && /tmp/lc-level
 cc -std=c11 -O2 Tests/EqualizerTests.c -lm -o /tmp/lc-eq && /tmp/lc-eq
 ```
 

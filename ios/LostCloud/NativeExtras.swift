@@ -117,26 +117,14 @@ struct SettingsScreen: View {
                 }
             }
 
-            Section {
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("Переход между треками")
-                        Spacer()
-                        Text(player.crossfadeSeconds == 0 ? "Бесшовно" : "\(Int(player.crossfadeSeconds)) с")
-                            .monospacedDigit()
-                            .foregroundColor(.secondary)
-                    }
-                    Slider(value: $player.crossfadeSeconds, in: 0...PlaybackSettings.maxCrossfade, step: 1)
-                        .accessibilityLabel("Кроссфейд")
-                        .accessibilityValue(player.crossfadeSeconds == 0 ? "Бесшовно, без наложения" : "\(Int(player.crossfadeSeconds)) секунд")
-                }
-                .padding(.vertical, 2)
+            TransitionControl(player: player)
 
+            Section {
                 Toggle("Предзагрузка следующих треков", isOn: $player.preloadEnabled)
             } header: {
                 Text("Воспроизведение")
             } footer: {
-                Text("При 0 с треки идут бесшовно без пауз. При 1–12 с конец композиции плавно перетекает в следующую. Предзагрузка заранее подготавливает 3 следующих трека в очереди и их обложки для мгновенного переключения.")
+                Text("Предзагрузка заранее подготавливает 3 следующих трека в очереди и их обложки для мгновенного переключения.")
             }
 
             Section {
@@ -195,6 +183,7 @@ struct SettingsScreen: View {
                 }
             }
         }
+        .screenCanvas()
         .navigationTitle("Настройки")
         .task(id: store.serverURL) {
             serverText = store.serverURL.absoluteString
@@ -416,6 +405,7 @@ struct HistoryScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenCanvas()
         .navigationTitle("История")
         .refreshable { await load() }
         .task(id: store.serverURL) {
@@ -724,6 +714,7 @@ struct StatisticsScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenCanvas()
         .navigationTitle("Статистика")
         .onAppear {
             if additions.isEmpty && !store.tracks.isEmpty {

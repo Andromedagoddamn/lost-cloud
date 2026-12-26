@@ -6,18 +6,55 @@ enum PlaybackRepeatMode: String, CaseIterable, Codable {
 
 enum PlaybackSettings {
     static let crossfadeKey = "lostcloud.playback.crossfade"
+    static let lastCrossfadeKey = "lostcloud.eq.lastCrossfade"
     static let preloadKey = "lostcloud.playback.preload"
     static let defaultCrossfade: Double = 4.0
+    static let crossfadeStep = 0.01
     static let maxCrossfade: Double = 12.0
     static let preloadCount: Int = 3
 
     static func clampCrossfade(_ seconds: Double) -> Double {
         guard seconds.isFinite else { return 0 }
-        return min(maxCrossfade, max(0, seconds.rounded()))
+        return (min(maxCrossfade, max(0, seconds)) * 100).rounded() / 100
+    }
+
+    static func crossfadeNumber(_ seconds: Double) -> String {
+        let amount = Int((clampCrossfade(seconds) * 100).rounded())
+        return String(format: "%d,%02d", amount / 100, amount % 100)
+    }
+
+    static func crossfadeLabel(_ seconds: Double) -> String {
+        crossfadeNumber(seconds) + " с"
+    }
+
+    // The decimal pad follows the keyboard language. Accept either separator
+    // and reject out-of-range values instead of silently changing the input.
+    static func parseCrossfade(_ text: String) -> Double? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, parts.last?.isEmpty == false,
+              parts.count == 1 || parts[1].count <= 2,
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let seconds = Double(raw), (crossfadeStep...maxCrossfade).contains(seconds)
+        else { return nil }
+        return clampCrossfade(seconds)
+    }
+
+    static func restoredCrossfade(_ last: Double) -> Double {
+        let value = clampCrossfade(last)
+        return value > 0 ? value : defaultCrossfade
     }
 }
 
 enum CrossfadeMath {
+    // A one-sided drag moves both edges. A pinch already measures the full span.
+    static func stretchedDuration(_ seconds: Double, outward: Double, width: Double, pinch: Bool) -> Double {
+        guard width > 0 else { return seconds }
+        let delta = outward / (width * 0.46) * (pinch ? 1 : 2) * PlaybackSettings.maxCrossfade
+        return min(PlaybackSettings.maxCrossfade, max(PlaybackSettings.crossfadeStep, seconds + delta))
+    }
+
     /// Clamps crossfade so short tracks or intros are never swallowed by an oversized overlap.
     static func effectiveDuration(configured: Double, trackDuration: Double) -> Double {
         let clamped = PlaybackSettings.clampCrossfade(configured)
@@ -29,7 +66,7 @@ enum CrossfadeMath {
         guard position.isFinite, position >= 0.5 else { return false }
         let effective = effectiveDuration(configured: configured, trackDuration: duration)
         guard effective > 0 else { return false }
-        return (duration - position) <= effective
+        return position >= duration - effective
     }
 
     /// Equal-power sine/cosine law keeps perceived loudness constant (out^2 + in^2 == 1)
@@ -207,5 +244,42 @@ struct QueueSessionSnapshot<Item: Codable>: Codable {
             shufflePosition: position,
             shuffleRemaining: remaining
         )
+    }
+}
+
+struct FadeShape: Codable, Equatable {
+    var position = 0.5
+    var power = 1.0
+
+    func gain(_ t: Double, incoming: Bool) -> Double {
+        let phase = incoming ? t : 1 - t
+        if phase <= 0 { return 0 }
+        if phase >= 1 { return 1 }
+        return pow(sin(phase * .pi / 2), power)
+    }
+
+    mutating func bend(dx: Double, dy: Double, incoming: Bool) {
+        let level = min(0.969, max(0.045, gain(position, incoming: incoming) - dy))
+        position = min(0.86, max(0.14, position + dx))
+        let base = FadeShape().gain(position, incoming: incoming)
+        power = log(level) / log(base)
+    }
+}
+
+struct FadeCurves: Codable, Equatable {
+    static let key = "lostcloud.playback.fadeCurves"
+    var outgoing = FadeShape()
+    var incoming = FadeShape()
+
+    static func load() -> Self {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let pair = try? JSONDecoder().decode(Self.self, from: data),
+              [pair.outgoing, pair.incoming].allSatisfy({ (0.14...0.86).contains($0.position) && $0.power > 0 })
+        else { return Self() }
+        return pair
+    }
+
+    func gains(progress: Double) -> (outgoing: Float, incoming: Float) {
+        (Float(outgoing.gain(progress, incoming: false)), Float(incoming.gain(progress, incoming: true)))
     }
 }

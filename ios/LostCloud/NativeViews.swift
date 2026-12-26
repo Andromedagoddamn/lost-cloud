@@ -32,7 +32,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
     @MainActor
     static func applyToWindows(_ appearance: AppAppearance) {
-        let bg: UIColor = appearance == .light ? .systemGroupedBackground : (appearance == .dark ? .black : .systemGroupedBackground)
+        let bg = UIColor.lostCloudCanvas
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for window in windowScene.windows {
@@ -42,6 +42,32 @@ enum AppAppearance: String, CaseIterable, Identifiable {
             }
         }
     }
+}
+
+// Keep the canvas black even in elevated sheets. Controls retain system contrast.
+extension UIColor {
+    static let lostCloudCanvas = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? .black : UIColor.systemGroupedBackground.resolvedColor(with: traits)
+    }
+}
+
+private struct ScreenCanvas: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 16, *) {
+            content
+                .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
+                .background(scheme == .dark ? Color.black : Color.clear, ignoresSafeAreaEdges: .all)
+                .toolbarBackground(scheme == .dark ? AnyShapeStyle(Color.black) : AnyShapeStyle(Material.bar), for: .navigationBar, .tabBar)
+        } else {
+            content.background(scheme == .dark ? Color.black : Color.clear, ignoresSafeAreaEdges: .all)
+        }
+    }
+}
+
+extension View {
+    func screenCanvas() -> some View { modifier(ScreenCanvas()) }
 }
 
 private let accent = Color(red: 0.92, green: 0.35, blue: 0.21)
@@ -356,6 +382,7 @@ private struct LibraryScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenCanvas()
         .navigationTitle("Медиатека")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Треки и исполнители")
@@ -595,6 +622,7 @@ private struct DiscoveryScreen: View {
             if searched && results.isEmpty && !busy && error == nil { Text("Ничего не найдено.").foregroundColor(.secondary) }
         }
         .listStyle(.insetGrouped)
+        .screenCanvas()
         .navigationTitle("Поиск")
         .searchable(text: $query, prompt: "Треки в SoundCloud")
         .onSubmit(of: .search) { Task { await search(append: false) } }
@@ -651,6 +679,7 @@ struct ArtistScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenCanvas()
         .navigationTitle("Исполнитель").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Готово") { dismiss() } } }
         .task { await load(append: false) }

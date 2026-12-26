@@ -58,6 +58,7 @@ struct KaraokeScreen: View {
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .screenCanvas()
         .onAppear {
             guard !hasAppeared else { return }
             hasAppeared = true

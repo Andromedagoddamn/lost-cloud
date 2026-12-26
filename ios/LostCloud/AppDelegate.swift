@@ -54,7 +54,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: windowScene)
         let saved = AppAppearance(rawValue: UserDefaults.standard.string(forKey: AppAppearance.storageKey) ?? "") ?? .system
         window.overrideUserInterfaceStyle = saved.interfaceStyle
-        window.backgroundColor = saved == .light ? .systemGroupedBackground : .black
+        window.backgroundColor = .lostCloudCanvas
+        if #unavailable(iOS 16) {
+            // SwiftUI List and Form use UITableView on iOS 15.
+            UITableView.appearance(for: UITraitCollection(userInterfaceStyle: .dark)).backgroundColor = .black
+        }
         let controller = UIHostingController(rootView: NativeRootView())
         controller.view.backgroundColor = window.backgroundColor
         window.rootViewController = controller

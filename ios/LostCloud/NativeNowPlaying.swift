@@ -8,6 +8,7 @@ struct PlayerTransition: View {
     let library: LibraryStore
     @ObservedObject var player: PlayerStore
     let miniFrame: CGRect
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var progress: CGFloat = 0
     @GestureState private var dragTouchActive = false
@@ -32,6 +33,7 @@ struct PlayerTransition: View {
         case reader, sources
         var id: Int { rawValue }
     }
+    @State private var soundPage: SoundPage?
     @State private var share: ShareItem?
     @State private var preparingShare = false
     @State private var shareError: String?
@@ -91,7 +93,7 @@ struct PlayerTransition: View {
                 let showCurtainMask = p > 0.85 && abs(miniOffset) > 0.5
 
                 ZStack {
-                    Color(uiColor: .systemGroupedBackground)
+                    Color(uiColor: .lostCloudCanvas)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth))
@@ -245,21 +247,26 @@ struct PlayerTransition: View {
                             Menu {
                                 TrackActions(track: track, library: library, player: player, queue: player.queue)
                                 Divider()
+                                Button { soundPage = .equalizer } label: {
+                                    Label("Эквалайзер", systemImage: "slider.vertical.3")
+                                }
                                 Menu {
                                     ForEach([0.0, 2, 4, 6, 8, 12], id: \.self) { seconds in
                                         Button {
                                             player.crossfadeSeconds = seconds
                                         } label: {
-                                            if Int(player.crossfadeSeconds) == Int(seconds) {
+                                            if player.crossfadeSeconds == seconds {
                                                 Label(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с", systemImage: "checkmark")
                                             } else {
                                                 Text(seconds == 0 ? "Бесшовно (0 с)" : "Кроссфейд \(Int(seconds)) с")
                                             }
                                         }
                                     }
+                                    Divider()
+                                    Button("Настроить точно…") { soundPage = .transitions }
                                 } label: {
                                     Label(
-                                        player.crossfadeSeconds == 0 ? "Переход: бесшовно" : "Кроссфейд: \(Int(player.crossfadeSeconds)) с",
+                                        player.crossfadeSeconds == 0 ? "Переход: бесшовно" : "Кроссфейд: \(PlaybackSettings.crossfadeLabel(player.crossfadeSeconds))",
                                         systemImage: "waveform.path"
                                     )
                                 }
@@ -283,7 +290,12 @@ struct PlayerTransition: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .fullScreenCover(item: $lyricsPresentation) { presentation in
-                    LyricsScreen(library: library, player: player, choosingProvider: presentation == .sources)
+                    LyricsScreen(library: library, player: player, oled: scheme == .dark, choosingProvider: presentation == .sources)
+                }
+                .sheet(item: $soundPage) { page in
+                    NavigationView {
+                        EqualizerScreen(player: player, library: library, initialPage: page)
+                    }.navigationViewStyle(.stack)
                 }
                 .sheet(item: $artistTrack) { track in
                     NavigationView { ArtistScreen(track: track, library: library, player: player) }.navigationViewStyle(.stack)

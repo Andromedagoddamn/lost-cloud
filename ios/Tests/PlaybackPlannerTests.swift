@@ -8,6 +8,27 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) {
 }
 
 private func testCrossfadeMath() {
+    var pair = FadeCurves()
+    pair.outgoing.bend(dx: -0.1, dy: 0.2, incoming: false)
+    check(pair.incoming == FadeShape(), "Independent shapes")
+    check(abs(pair.outgoing.gain(0.4, incoming: false) - (sqrt(0.5) - 0.2)) < 0.00001, "Handle follows finger")
+    pair.incoming.bend(dx: 2, dy: -2, incoming: true)
+    check(pair.gains(progress: 0) == (1, 0) && pair.gains(progress: 1) == (0, 1), "Exact endpoints")
+    let data = try! JSONEncoder().encode(pair)
+    check((try? JSONDecoder().decode(FadeCurves.self, from: data)) == pair, "Restored curves")
+    for i in 1...100 {
+        let a = pair.gains(progress: Double(i - 1) / 100)
+        let b = pair.gains(progress: Double(i) / 100)
+        check(b.incoming >= a.incoming && b.outgoing <= a.outgoing, "Monotone gains")
+    }
+    let stretch = CrossfadeMath.stretchedDuration
+    check(abs(stretch(6, 23, 400, false) - 9) < 0.00001, "One edge stretches outwards")
+    check(abs(stretch(6, 46, 400, true) - 9) < 0.00001, "Two edges match the same drag")
+    check(abs(stretch(9, -46, 400, true) - 6) < 0.00001, "Pinch contracts")
+    check(stretch(3, -300, 300, true) == 0.01, "Pinch never disables playback settings")
+    check(stretch(0.01, 300, 300, false) == 12, "Can expand from minimum")
+    check(stretch(3, 0, 300, true) == 3, "Stationary fingers preserve duration")
+
     // Equal-power conservation: out^2 + in^2 == 1 at every point
     for step in 0...20 {
         let p = Double(step) / 20.0
@@ -30,10 +51,38 @@ private func testCrossfadeMath() {
     // Normal tracks use full configured duration
     check(CrossfadeMath.effectiveDuration(configured: 6, trackDuration: 180) == 6, "Full 6s crossfade")
 
+    for tick in 1...1200 {
+        let value = Double(tick) / 100
+        check(PlaybackSettings.clampCrossfade(value) == value, "Must preserve hundredths")
+        check(CrossfadeMath.shouldBeginCrossfade(position: 180 - value, duration: 180, configured: value), "Boundary missed")
+        check(!CrossfadeMath.shouldBeginCrossfade(position: 180 - value - 0.001, duration: 180, configured: value), "Early boundary")
+    }
+    check(PlaybackSettings.crossfadeLabel(0.01) == "0,01 с", "Minimum display")
+    check(PlaybackSettings.crossfadeLabel(4.099) == "4,10 с", "Rounded display")
+    check(PlaybackSettings.clampCrossfade(12.1) == 12, "Upper bound")
+    check(PlaybackSettings.clampCrossfade(-1) == 0, "Lower bound")
     // Trigger window
     check(!CrossfadeMath.shouldBeginCrossfade(position: 173.5, duration: 180, configured: 6), "Too early")
     check(CrossfadeMath.shouldBeginCrossfade(position: 174.1, duration: 180, configured: 6), "Should trigger inside 6s window")
     check(!CrossfadeMath.shouldBeginCrossfade(position: 179.5, duration: 180, configured: 0), "0s gapless never crossfades")
+}
+
+private func testCrossfadeEntry() {
+    for tick in 1...1200 {
+        let amount = Double(tick) / 100
+        let formatted = PlaybackSettings.crossfadeNumber(amount)
+        check(PlaybackSettings.parseCrossfade(formatted) == amount, "Comma decimal must round-trip")
+        check(PlaybackSettings.parseCrossfade(formatted.replacingOccurrences(of: ",", with: ".")) == amount,
+              "Dot decimal must round-trip")
+        check(PlaybackSettings.restoredCrossfade(amount) == amount, "Remember the exact overlap")
+    }
+    for text in ["0", "0,00", "-1", "12,01", "3,455", "1.2.3", "1e0", "NaN", "inf", "3.", ""] {
+        check(PlaybackSettings.parseCrossfade(text) == nil, "Invalid crossfade: \(text)")
+    }
+    check(PlaybackSettings.parseCrossfade(" 3,75 ") == 3.75, "Ignore whitespace on paste")
+    check(PlaybackSettings.parseCrossfade(",5") == 0.5, "Allow omitting the leading zero")
+    check(PlaybackSettings.parseCrossfade("12") == 12, "Accept integer input")
+    check(PlaybackSettings.restoredCrossfade(.nan) == PlaybackSettings.defaultCrossfade, "Recover invalid duration")
 }
 
 private func testSequentialQueueLookahead() {
@@ -169,6 +218,7 @@ private func testQueueSessionSnapshotPersistence() {
 struct PlaybackPlannerTestsMain {
     static func main() {
         testCrossfadeMath()
+        testCrossfadeEntry()
         testSequentialQueueLookahead()
         testShuffleLookaheadAndCycleWrap()
         testQueueSessionSnapshotPersistence()
