@@ -96,13 +96,20 @@ struct PlayerTransition: View {
                 let currentTitleY = mix(miniCenterY, titleY, p)
                 let showCurtainMask = p > 0.85 && abs(miniOffset) > 0.5
 
+                let expandedHit = p > 0.95 || draggingExpanded
+                let miniHit = p < 0.5 || draggingMini
+                let playHit = p < 0.1 || draggingMini
+                let artistHit = p > 0.5 || draggingExpanded
+                let currentArtSize = mix(44, artSize, p)
+
                 ZStack {
-                    Color(uiColor: .lostCloudCanvas)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth))
-                        .opacity(p)
-                        .allowsHitTesting(p > 0.01 || draggingExpanded)
+                    if p > 0.01 || draggingExpanded {
+                        Color(uiColor: .lostCloudCanvas)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth))
+                            .opacity(p)
+                    }
                     if p < 0.01, miniOffset != 0,
                        let neighbor = player.swipeNeighbor(forward: miniOffset < 0) {
                         MiniNeighborCard(track: neighbor, library: library, player: player)
@@ -118,16 +125,20 @@ struct PlayerTransition: View {
                             .frame(width: miniWidth, height: miniHeight)
                             .scaleEffect(1 + 0.03 * p)
                             .opacity(max(0, 1 - p * 2.2))
-                            .contentShape(Rectangle())
-                            .gesture(dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) })
+                            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .gesture(
+                                dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) },
+                                including: miniHit ? .all : .none
+                            )
                             .accessibilityAction { setExpanded(true, tapped: true) }
                             .accessibilityLabel("Открыть плеер")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityHidden(p > 0.5)
-                            .allowsHitTesting(p < 0.5 || draggingMini)
+                            .allowsHitTesting(miniHit)
                             .position(x: miniCenterX + miniOffset * (1 - p), y: miniCenterY)
                     }
 
+                    // Purely visual artwork layer — never intercepts touches in any state.
                     ZStack {
                         if showCurtainMask {
                             ForEach(0..<2, id: \.self) { side in
@@ -137,8 +148,6 @@ struct PlayerTransition: View {
                                         .position(x: artX + miniOffset + (forward ? coverPageWidth : -coverPageWidth), y: artY)
                                         .opacity(curtainStrength * min(1, max(0, (forward ? -miniOffset : miniOffset) / 24)))
                                         .transition(.identity)
-                                        .allowsHitTesting(false)
-                                        .accessibilityHidden(true)
                                 }
                             }
                         }
@@ -149,11 +158,29 @@ struct PlayerTransition: View {
                             .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
                             .opacity(p)
                             .scaleEffect(artScale)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                            .frame(width: currentArtSize, height: currentArtSize)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
 
                         cover(track, size: artSize, progress: p)
+                            .scaleEffect(artScale)
+                            .frame(width: currentArtSize, height: currentArtSize)
+                            .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .modifier(OptionalCoverCurtainMask(
+                        active: showCurtainMask,
+                        center: artX,
+                        coverWidth: artSize,
+                        fadeWidth: curtainWidth,
+                        viewportWidth: size.width,
+                        strength: curtainStrength
+                    ))
+
+                    if expandedHit {
+                        Color.clear
+                            .frame(width: artSize, height: artSize)
                             .contentShape(Rectangle())
                             .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
                                 if expanded { player.toggle() }
@@ -164,21 +191,8 @@ struct PlayerTransition: View {
                             .accessibilityAction { player.toggle() }
                             .accessibilityAction(named: Text("Следующий трек")) { player.swipeToNeighbor(forward: true) }
                             .accessibilityAction(named: Text("Предыдущий трек")) { player.swipeToNeighbor(forward: false) }
-                            .accessibilityHidden(p < 0.95)
-                            // Scale the gesture with the artwork. The mini bar handles collapsed touches.
-                            .scaleEffect(artScale)
-                            .allowsHitTesting(p > 0.95 || draggingExpanded)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
                     }
-                    .frame(width: size.width, height: size.height)
-                    .modifier(OptionalCoverCurtainMask(
-                        active: showCurtainMask,
-                        center: artX,
-                        coverWidth: artSize,
-                        fadeWidth: curtainWidth,
-                        viewportWidth: size.width,
-                        strength: curtainStrength
-                    ))
 
                     // GPU-only scaleEffect avoids CoreText glyph re-rasterization across 60+ intermediate font sizes.
                     VStack(alignment: .leading, spacing: 4) {
@@ -191,10 +205,13 @@ struct PlayerTransition: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .contentShape(Rectangle())
-                            .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
-                                if expanded { artistTrack = track }
-                                else { setExpanded(true, tapped: true) }
-                            })
+                            .gesture(
+                                dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
+                                    if expanded { artistTrack = track }
+                                    else { setExpanded(true, tapped: true) }
+                                },
+                                including: artistHit ? .all : .none
+                            )
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction {
                                 if progress > 0.5 { artistTrack = track }
@@ -204,21 +221,27 @@ struct PlayerTransition: View {
                     .frame(width: currentTextWidth / max(0.2, textScale), alignment: .leading)
                     .scaleEffect(textScale, anchor: .leading)
                     .frame(width: currentTextWidth, alignment: .leading)
+                    .allowsHitTesting(artistHit)
                     .position(x: currentTextX + miniOffset * (1 - p), y: currentTitleY)
 
-                    PlayPauseGlyph(playing: player.isPlaying)
-                        .frame(width: 23, height: 23)
-                        .frame(width: 60, height: 60)
-                        .frame(width: miniPlayWidth, height: miniHeight, alignment: .trailing)
-                        .contentShape(Rectangle())
-                        .gesture(dragGesture(height: size.height) { _ in player.toggle() })
-                        .accessibilityRepresentation {
-                            Button(player.isPlaying ? "Пауза" : "Воспроизвести") { player.toggle() }
-                        }
-                        .opacity(max(0, 1 - p * 3))
-                        .allowsHitTesting(p < 0.1 || draggingMini)
-                        .accessibilityHidden(p >= 0.1)
-                        .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
+                    if playHit || p < 0.35 {
+                        PlayPauseGlyph(playing: player.isPlaying)
+                            .frame(width: 23, height: 23)
+                            .frame(width: 60, height: 60)
+                            .frame(width: miniPlayWidth, height: miniHeight, alignment: .trailing)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                dragGesture(height: size.height) { _ in player.toggle() },
+                                including: playHit ? .all : .none
+                            )
+                            .accessibilityRepresentation {
+                                Button(player.isPlaying ? "Пауза" : "Воспроизвести") { player.toggle() }
+                            }
+                            .opacity(max(0, 1 - p * 3))
+                            .allowsHitTesting(playHit)
+                            .accessibilityHidden(p >= 0.1)
+                            .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
+                    }
 
                     if p > 0.01 || draggingExpanded {
                         Group {

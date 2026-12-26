@@ -172,6 +172,7 @@ private struct NativeNavigation<Content: View>: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if presence.hasCurrent {
                         Color.clear.frame(height: 76)
+                            .allowsHitTesting(false)
                             .background(GeometryReader { proxy in
                                 Color.clear.preference(key: MiniPlayerFrameKey.self, value: isActive ? proxy.frame(in: .global) : .zero)
                             })
