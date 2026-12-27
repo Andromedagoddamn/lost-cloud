@@ -500,14 +500,6 @@ struct PlayerTransition: View {
 
             Spacer(minLength: 8)
 
-            if player.isOffline(track) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.callout)
-                    .foregroundColor(nowPlayingAccent)
-                    .allowsHitTesting(false)
-                    .accessibilityLabel("Сохранено на устройстве")
-            }
-
             Menu {
                 Button {
                     revealInLibrary(track)
