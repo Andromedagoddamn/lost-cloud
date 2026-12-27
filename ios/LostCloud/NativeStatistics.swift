@@ -1186,10 +1186,8 @@ struct StatisticsScreen: View {
     @State private var allError: String?
     @State private var allRequestID = UUID()
 
-    @State private var comparisonWindow: StatisticsComparisonWindow = .week
     @State private var selectedDay = 0
     @State private var inspectingListening = false
-    @State private var selectedHeatmapDate: CivilDate?
     @State private var selectedHour: Int?
     @State private var showAllTopTracks = false
     @State private var showAllTopArtists = false
@@ -1303,15 +1301,11 @@ struct StatisticsScreen: View {
                 inspectingListening = false
             }
         }
-        .onChange(of: selection) { next in
+        .onChange(of: selection) { _ in
             inspectingListening = false
-            selectedHeatmapDate = nil
             selectedHour = nil
             showAllTopTracks = false
             showAllTopArtists = false
-            if let matchingWindow = next.rollingPeriod?.matchingComparisonWindow {
-                comparisonWindow = matchingWindow
-            }
         }
         .refreshable { await refreshVisibleTab() }
         .toolbar {
@@ -1363,7 +1357,6 @@ struct StatisticsScreen: View {
         additions = []
         selectedDay = 0
         inspectingListening = false
-        selectedHeatmapDate = nil
         selectedHour = nil
         showAllTopTracks = false
         showAllTopArtists = false
@@ -1398,7 +1391,6 @@ struct StatisticsScreen: View {
             statistics = cached
             selectedDay = max(0, cached.daily.count - 1)
             inspectingListening = false
-            selectedHeatmapDate = nil
             selectedHour = nil
             error = nil
             if key.selection == .rolling(.all) {
@@ -1415,7 +1407,6 @@ struct StatisticsScreen: View {
         statistics = nil
         selectedDay = 0
         inspectingListening = false
-        selectedHeatmapDate = nil
         selectedHour = nil
         await loadCurrent(for: key, alsoLoadAll: key.selection != .rolling(.all) && effectiveAllStatistics == nil)
     }
@@ -1539,18 +1530,6 @@ struct StatisticsScreen: View {
                 .font(.subheadline.weight(.medium))
             }
         } else if let statistics = statistics {
-            let today = StatisticsAnalytics.effectiveToday(for: statistics)
-            let historyStart = StatisticsAnalytics.historyStartDate(
-                primary: statistics,
-                allStats: effectiveAllStatistics,
-                primaryIsAll: selection == .rolling(.all)
-            )
-            let metrics = StatisticsAnalytics.computeActivityMetrics(
-                daily: statistics.daily,
-                historyStart: historyStart,
-                today: today
-            )
-
             if let error = error {
                 HStack(alignment: .top, spacing: 10) {
                     Text(error)
@@ -1606,21 +1585,6 @@ struct StatisticsScreen: View {
                     .foregroundColor(secondaryText)
                     .padding(.top, 8)
                 }
-
-                StatisticsActivitySection(
-                    daily: statistics.daily,
-                    metrics: metrics,
-                    historyStart: historyStart,
-                    today: today,
-                    timezoneLabel: statistics.resolvedTimeZoneID,
-                    isCalendarMonth: selection.monthString != nil,
-                    selectedDate: $selectedHeatmapDate
-                )
-
-                // Still allow comparing completed periods from `all` when a rolling window is empty.
-                if selection.monthString == nil {
-                    comparisonSection
-                }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(StatisticsFormatting.compactDuration(statistics.totals.seconds))
@@ -1664,20 +1628,6 @@ struct StatisticsScreen: View {
                     )
                 }
 
-                StatisticsActivitySection(
-                    daily: statistics.daily,
-                    metrics: metrics,
-                    historyStart: historyStart,
-                    today: today,
-                    timezoneLabel: statistics.resolvedTimeZoneID,
-                    isCalendarMonth: selection.monthString != nil,
-                    selectedDate: $selectedHeatmapDate
-                )
-
-                if selection.monthString == nil {
-                    comparisonSection
-                }
-
                 if let topArtists = statistics.topArtists,
                    !topArtists.isEmpty || (statistics.unmatchedArtists?.seconds ?? 0) > 0 {
                     StatisticsTopArtistsSection(
@@ -1698,23 +1648,6 @@ struct StatisticsScreen: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private var comparisonSection: some View {
-        StatisticsComparisonSection(
-            window: $comparisonWindow,
-            allowWindowPicker: selection == .rolling(.all),
-            allStatistics: effectiveAllStatistics,
-            loading: allLoading,
-            error: allError,
-            onRetry: {
-                Task {
-                    await listening.flush()
-                    await loadAllCompanion(for: allKey)
-                }
-            }
-        )
     }
 
     // MARK: - Additions Content
@@ -3394,7 +3327,7 @@ private enum StatisticsShareCardRenderer {
         format.scale = 1
         format.opaque = true
 
-        let accent = UIColor(red: 0.92, green: 0.35, blue: 0.21, alpha: 1.0)
+        let accent = UIColor(AppAccent.color(UserDefaults.standard.object(forKey: AppAccent.key) as? Int ?? AppAccent.initial))
         let bgTop = dark
             ? UIColor(red: 22/255, green: 20/255, blue: 25/255, alpha: 1)
             : UIColor(red: 255/255, green: 250/255, blue: 246/255, alpha: 1)

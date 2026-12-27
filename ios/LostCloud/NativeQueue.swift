@@ -61,7 +61,7 @@ struct NativeQueue: View {
             }
         }
         .navigationViewStyle(.stack)
-        .accentColor(libraryAccent)
+        .modifier(AppAccentModifier())
     }
 
     // MARK: - Sections

@@ -381,7 +381,7 @@ struct DirectTrackArtwork: View, Equatable {
             ),
             placeholder:
                 ZStack {
-                    LinearGradient(colors: [Color(red: 0.92, green: 0.35, blue: 0.21).opacity(0.65), Color(red: 0.20, green: 0.13, blue: 0.25)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    LinearGradient(colors: [libraryAccent.opacity(0.65), Color(red: 0.20, green: 0.13, blue: 0.25)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: "music.note").font(.system(size: size * 0.28, weight: .semibold)).foregroundColor(.white.opacity(0.8))
                 }
         )

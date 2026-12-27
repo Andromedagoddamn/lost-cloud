@@ -71,7 +71,32 @@ extension View {
     func screenCanvas() -> some View { modifier(ScreenCanvas()) }
 }
 
-let libraryAccent = Color(red: 0.92, green: 0.35, blue: 0.21)
+let libraryAccent = Color.accentColor
+
+enum AppAccent {
+    static let key = "appearance.accentRGB"
+    static let initial = 0xEB5936
+
+    static func color(_ rgb: Int) -> Color {
+        Color(.sRGB, red: Double((rgb >> 16) & 255) / 255,
+              green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    static func rgb(_ color: Color) -> Int? {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        guard UIColor(color).getRed(&r, green: &g, blue: &b, alpha: nil) else { return nil }
+        func byte(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
+        return (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    }
+}
+
+struct AppAccentModifier: ViewModifier {
+    @AppStorage(AppAccent.key) private var rgb = AppAccent.initial
+
+    func body(content: Content) -> some View {
+        content.accentColor(AppAccent.color(rgb))
+    }
+}
 
 /// Non-publishing root service container so NativeRootView NEVER invalidates all
 /// four tabs on play/pause/skip/auto-cache/sync updates.
@@ -161,6 +186,7 @@ struct NativeRootView: View {
                 miniFrame = .zero
             }
         }
+        .modifier(AppAccentModifier())
         .coordinateSpace(name: "playerRoot")
         .preferredColorScheme(appearance.colorScheme)
         .onAppear { AppAppearance.applyToWindows(appearance) }
@@ -182,6 +208,7 @@ struct NativeRootView: View {
 /// Keep one hosting controller per tab so switching never rebuilds a list or
 /// drops its navigation stack, scroll position or search text.
 private struct NativeTabs: UIViewControllerRepresentable {
+    @AppStorage(AppAccent.key) private var rgb = AppAccent.initial
     let services: AppServices
     @Binding var miniFrame: CGRect
 
@@ -197,7 +224,7 @@ private struct NativeTabs: UIViewControllerRepresentable {
                                  @ViewBuilder content: () -> Content) -> UIViewController {
             let navigation = NativeNavigation(presence: player.presence, content: content())
                 .modifier(TabMotionEffect(effects: tabs.effects(for: index)))
-                .accentColor(libraryAccent)
+                .modifier(AppAccentModifier())
                 .environmentObject(services.listening)
                 .environmentObject(services.router)
                 .onPreferenceChange(MiniPlayerFrameKey.self) { [weak tabs] value in
@@ -224,12 +251,14 @@ private struct NativeTabs: UIViewControllerRepresentable {
                 SettingsScreen(player: player, store: library)
             }
         ]
-        tabs.tabBar.tintColor = UIColor(libraryAccent)
+        tabs.tabBar.tintColor = UIColor(AppAccent.color(rgb))
         return tabs
     }
 
     // The stores, appearance and playback presence are observed by the hosted views.
-    func updateUIViewController(_ controller: MusicTabController, context: Context) {}
+    func updateUIViewController(_ controller: MusicTabController, context: Context) {
+        controller.tabBar.tintColor = UIColor(AppAccent.color(rgb))
+    }
 }
 
 private struct TabMotionEffect: ViewModifier {

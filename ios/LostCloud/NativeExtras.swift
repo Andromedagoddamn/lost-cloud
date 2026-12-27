@@ -41,6 +41,7 @@ private func extrasError(_ error: Error) -> String {
 struct SettingsScreen: View {
     @ObservedObject var player: PlayerStore
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
+    @AppStorage(AppAccent.key) private var accentRGB = AppAccent.initial
     @State private var confirmClear = false
     @ObservedObject var store: LibraryStore
 
@@ -51,13 +52,24 @@ struct SettingsScreen: View {
     var body: some View {
         Form {
             Section(header: Text("Оформление")) {
-                Picker("Тема", selection: $appearanceRaw) {
-                    ForEach(AppAppearance.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                HStack(spacing: 8) {
+                    Picker("Тема", selection: $appearanceRaw) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("Тема оформления")
+
+                    ColorPicker("Акцентный цвет", selection: Binding(
+                        get: { AppAccent.color(accentRGB) },
+                        set: { if let rgb = AppAccent.rgb($0) { accentRGB = rgb } }
+                    ), supportsOpacity: false)
+                    .labelsHidden()
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("Акцентный цвет")
                 }
-                .pickerStyle(.segmented)
-                .accessibilityLabel("Тема оформления")
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 6))
             }
 
             Section(header: Text("Сервер"), footer: Text("Укажите корневой адрес сервера, например https://example.com:8765.")) {

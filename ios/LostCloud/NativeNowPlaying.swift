@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-private let nowPlayingAccent = Color(red: 0.92, green: 0.35, blue: 0.21)
+private let nowPlayingAccent = libraryAccent
 
 // A single set of artwork, labels and play control is laid out between the two states.
 struct PlayerTransition: View {

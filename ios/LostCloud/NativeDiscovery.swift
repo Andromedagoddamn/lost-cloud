@@ -466,10 +466,6 @@ struct DiscoveryScreen: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var recentTracks: [Track] {
-        Array(library.recentTracks.prefix(10))
-    }
-
     var body: some View {
         List {
             if let libError = library.errorMessage, !libError.isEmpty {
@@ -545,7 +541,7 @@ struct DiscoveryScreen: View {
 
     @ViewBuilder
     private var emptyQuerySections: some View {
-        if history.isEmpty && recentTracks.isEmpty {
+        if history.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "sparkle.magnifyingglass")
                     .font(.system(size: 34))
@@ -610,34 +606,6 @@ struct DiscoveryScreen: View {
                     Spacer()
                     Button("Очистить") {
                         clearHistory()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .textCase(nil)
-                }
-            }
-        }
-
-        if !recentTracks.isEmpty {
-            let recent = recentTracks
-            Section {
-                ForEach(recent) { track in
-                    DiscoveryTrackRow(
-                        track: track,
-                        queue: recent,
-                        library: library,
-                        player: player,
-                        showArchiveButton: true,
-                        onOpenArtist: { artistDestination = .track(track) },
-                        onRemoveRecent: { library.removeRecentTrack(track) }
-                    )
-                }
-            } header: {
-                HStack {
-                    Text("Недавно прослушанные")
-                    Spacer()
-                    Button("Очистить") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        library.clearRecentTracks()
                     }
                     .font(.caption.weight(.semibold))
                     .textCase(nil)
@@ -1144,10 +1112,6 @@ struct ArtistScreen: View {
                         size: 64
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("ИСПОЛНИТЕЛЬ")
-                            .font(.caption2.weight(.bold))
-                            .tracking(1)
-                            .foregroundColor(accent)
                         Text(displayName)
                             .font(.title2.weight(.bold))
                         if let total = totalTracks ?? profile?.trackCount, total > 0 {
