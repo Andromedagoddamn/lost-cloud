@@ -1169,7 +1169,6 @@ struct StatisticsScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sizeCategory) private var sizeCategory
-    @Namespace private var tabNamespace
 
     @State private var selection: StatisticsSelection = .rolling(.all)
     @State private var timeZoneID: String = TimeZone.current.identifier
@@ -1424,49 +1423,12 @@ struct StatisticsScreen: View {
     // MARK: - Top Switcher & Period Picker
 
     private var tabSwitcher: some View {
-        HStack(spacing: 0) {
-            tabButton(title: "Прослушивания", selected: !showAdditions) {
-                if reduceMotion {
-                    showAdditions = false
-                } else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        showAdditions = false
-                    }
-                }
-            }
-            tabButton(title: "Добавления", selected: showAdditions) {
-                if reduceMotion {
-                    showAdditions = true
-                } else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        showAdditions = true
-                    }
-                }
-            }
+        Picker("Раздел статистики", selection: $showAdditions) {
+            Text("Прослушивания").tag(false)
+            Text("Добавления").tag(true)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Раздел статистики")
-    }
-
-    private func tabButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(selected ? .medium : .regular))
-                .foregroundColor(selected ? primaryText : (dark ? Color(white: 0.60) : .secondary))
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 40)
-                .background {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(dark ? Color(red: 43/255, green: 43/255, blue: 43/255) : Color(uiColor: .secondarySystemGroupedBackground))
-                            .shadow(color: dark ? .clear : Color.black.opacity(0.06), radius: 3, y: 1)
-                            .matchedGeometryEffect(id: "statsActiveTab", in: tabNamespace)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .pickerStyle(.segmented)
+        .frame(maxWidth: .infinity, minHeight: 44)
     }
 
     private var periodControlsRow: some View {

@@ -344,11 +344,9 @@ struct PlayerTransition: View {
                         PlayerControlGlyph(
                             playing: isPhasePlaying,
                             loading: isPhaseLoading,
-                            showLoadingIndicator: player.showsLoadingIndicator,
                             failed: isPhaseFailed,
-                            glyphSize: 22,
-                            ringSize: 30,
-                            ringLineWidth: 2.2
+                            showSpinner: player.showsLoadingIndicator,
+                            glyphSize: 22
                         )
                         .frame(width: 60, height: 60)
                         .frame(width: miniPlayWidth, height: miniHeight, alignment: .trailing)
@@ -612,18 +610,19 @@ struct PlayerTransition: View {
                 PlayerControlGlyph(
                     playing: isPhasePlaying,
                     loading: isPhaseLoading,
-                    showLoadingIndicator: player.showsLoadingIndicator,
                     failed: isPhaseFailed,
-                    glyphSize: centerGlyph,
-                    ringSize: centerSize - 10,
-                    ringLineWidth: 2.8
+                    showSpinner: false,
+                    glyphSize: centerGlyph
                 )
                 .frame(width: centerSize, height: centerSize)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isPhaseLoading)
+            .accessibilityHidden(isPhaseLoading)
+            .opacity(isPhaseLoading ? 0 : 1)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: isPhaseLoading)
             .accessibilityLabel(primaryControlLabel)
-            .accessibilityValue(isPhaseLoading ? "Загрузка" : "")
 
             Button {
                 triggerLightHaptic()
@@ -736,10 +735,10 @@ struct PlayerTransition: View {
         // re-rasterization and ArtworkLoader URL rebuilding during 120 Hz open/close springs.
         let corner: CGFloat = 22
         let expandedOverlayVisibility = max(0, (progress - 0.65) / 0.35)
+        let showSpinner = isCurrent && isPhaseLoading && player.showsLoadingIndicator && progress > 0.65
         let showPausedScrim = isCurrent && !isPhasePlaying && !isPhaseLoading && !isPhaseFailed
-        let showLoadingScrim = isCurrent && isPhaseLoading && player.showsLoadingIndicator
         let showFailedScrim = isCurrent && isPhaseFailed
-        let showScrim = showPausedScrim || showLoadingScrim || showFailedScrim
+        let showScrim = showPausedScrim || showFailedScrim
         let scrimOpacity = showScrim ? expandedOverlayVisibility : 0
         let urls = ArtworkLoader.urls(for: track, library: library, player: player)
         return DirectTrackArtwork(trackID: track.id, local: urls.local, remote: urls.remote, size: size, corner: corner, preferredPixels: 1024)
@@ -751,9 +750,6 @@ struct PlayerTransition: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: min(44, size * 0.18), weight: .semibold))
                             .foregroundColor(.white)
-                    } else if showLoadingScrim {
-                        LoadingSpinnerRing(lineWidth: 3.2, color: .white)
-                            .frame(width: min(48, size * 0.19), height: min(48, size * 0.19))
                     } else {
                         PlayPauseGlyph(playing: false)
                             .environment(\.colorScheme, .dark)
@@ -762,6 +758,19 @@ struct PlayerTransition: View {
                 }
                 .opacity(scrimOpacity)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showScrim)
+                .overlay {
+                    if showSpinner {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .controlSize(.large)
+                            .tint(.white)
+                            .shadow(color: .black.opacity(0.75), radius: 3)
+                            .opacity(expandedOverlayVisibility)
+                            .transition(.opacity)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showSpinner)
                 .allowsHitTesting(false)
             }
     }
@@ -1003,49 +1012,25 @@ private struct PlayerAmbientBackground: View {
 private struct PlayerControlGlyph: View {
     let playing: Bool
     let loading: Bool
-    let showLoadingIndicator: Bool
     let failed: Bool
+    let showSpinner: Bool
     let glyphSize: CGFloat
-    let ringSize: CGFloat
-    let ringLineWidth: CGFloat
 
     var body: some View {
         if failed {
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: glyphSize * 0.90, weight: .semibold))
                 .foregroundColor(nowPlayingAccent)
-        } else if loading && showLoadingIndicator {
-            ZStack {
-                LoadingSpinnerRing(lineWidth: ringLineWidth, color: nowPlayingAccent)
-                    .frame(width: ringSize, height: ringSize)
-                PlayPauseGlyph(playing: true)
-                    .frame(width: glyphSize * 0.58, height: glyphSize * 0.58)
+        } else if loading {
+            if showSpinner {
+                ProgressView().progressViewStyle(.circular).tint(.secondary)
+            } else {
+                Color.clear
             }
         } else {
-            PlayPauseGlyph(playing: playing || loading)
+            PlayPauseGlyph(playing: playing)
                 .frame(width: glyphSize, height: glyphSize)
         }
-    }
-}
-
-private struct LoadingSpinnerRing: View {
-    let lineWidth: CGFloat
-    let color: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var rotating = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.72)
-            .stroke(color.opacity(0.88), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-            .rotationEffect(.degrees(rotating ? 360 : 0))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                    rotating = true
-                }
-            }
-            .accessibilityHidden(true)
     }
 }
 

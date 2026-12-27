@@ -24,38 +24,6 @@ private extension KeyedDecodingContainer where Key == ExtrasKey {
     }
 }
 
-private struct ExtrasStatus: Decodable {
-    let profileURL: String
-    let canLike: Bool?
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: ExtrasKey.self)
-        profileURL = try values.field(String.self, "profileUrl", "profile_url")
-        canLike = try values.optionalField(Bool.self, "canLike", "can_like")
-    }
-}
-
-private struct ExtrasSettingsUpdate: Encodable {
-    let profileURL: String
-    let oauthToken: String?
-    let datadomeCookie: String?
-
-    enum CodingKeys: String, CodingKey {
-        case profileURL = "profile_url"
-        case oauthToken = "oauth_token"
-        case datadomeCookie = "datadome_cookie"
-    }
-}
-
-private struct ExtrasSettingsResponse: Decodable {
-    let profileURL: String
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: ExtrasKey.self)
-        profileURL = try values.field(String.self, "profileUrl", "profile_url")
-    }
-}
-
 private func extrasNonempty(_ text: String) -> String? {
     let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return value.isEmpty ? nil : value
@@ -79,16 +47,6 @@ struct SettingsScreen: View {
     @State private var serverText = ""
     @State private var serverMessage: String?
     @State private var serverError: String?
-    @State private var profile = ""
-    @State private var token = ""
-    @State private var cookie = ""
-    @State private var canLike: Bool?
-    @State private var statusLoaded = false
-    @State private var loadingStatus = false
-    @State private var saving = false
-    @State private var settingsError: String?
-    @State private var settingsMessage: String?
-    @State private var statusRequestID = UUID()
 
     var body: some View {
         Form {
@@ -109,7 +67,7 @@ struct SettingsScreen: View {
                     .autocorrectionDisabled()
                     .accessibilityLabel("Адрес сервера")
                 Button("Подключить сервер", action: changeServer)
-                    .disabled(saving || serverText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(serverText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if let serverError = serverError {
                     Text(serverError).foregroundColor(.red)
                 }
@@ -143,133 +101,24 @@ struct SettingsScreen: View {
             } footer: {
                 Text("До 2 ГБ для прослушанных треков. Старые копии удаляются первыми. Чтобы оставить трек, выберите «Хранить постоянно» в его меню. Сохранённые вручную треки остаются после очистки.")
             }
-
-            Section(header: Text("SoundCloud"), footer: Text("Оставьте токен и cookie пустыми, чтобы сохранить текущие значения.")) {
-                if loadingStatus && !statusLoaded {
-                    ProgressView("Загружаем настройки…")
-                }
-                if let settingsError = settingsError {
-                    Text(settingsError).foregroundColor(.red)
-                    if !statusLoaded {
-                        Button("Повторить загрузку") { Task { await loadStatus() } }
-                    }
-                }
-                Group {
-                    TextField("https://soundcloud.com/username", text: $profile)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel("Ссылка на профиль SoundCloud")
-                    if let canLike = canLike, statusLoaded {
-                        Text(canLike ? "Токен сохранён на сервере" : "Токен ещё не задан")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                    }
-                    SecureField("Новый OAuth-токен", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel("Новый OAuth-токен SoundCloud")
-                    SecureField("Новый DataDome cookie", text: $cookie)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel("Новый DataDome cookie")
-                    Button(saving ? "Сохраняем…" : "Сохранить SoundCloud") {
-                        Task { await saveSettings() }
-                    }
-                    .disabled(extrasNonempty(profile) == nil)
-                }
-                .disabled(!statusLoaded || saving)
-                if let settingsMessage = settingsMessage {
-                    Text(settingsMessage).foregroundColor(.secondary)
-                }
-            }
         }
         .screenCanvas()
         .navigationTitle("Настройки")
         .task(id: store.serverURL) {
             serverText = store.serverURL.absoluteString
-            profile = ""
-            token = ""
-            cookie = ""
-            canLike = nil
-            statusLoaded = false
-            settingsMessage = nil
-            await loadStatus()
         }
     }
 
     private func changeServer() {
         do {
-            let oldURL = store.serverURL
             try store.setServer(serverText.trimmingCharacters(in: .whitespacesAndNewlines))
             serverText = store.serverURL.absoluteString
             serverError = nil
             serverMessage = "Адрес сервера сохранён."
-            if oldURL != store.serverURL {
-                // Clear unsaved secrets immediately, before the new server's task starts.
-                profile = ""
-                token = ""
-                cookie = ""
-                canLike = nil
-                statusLoaded = false
-                settingsMessage = nil
-                settingsError = nil
-            }
             Task { await store.refresh() }
         } catch {
             serverMessage = nil
             serverError = "Не удалось изменить адрес: \(extrasError(error))"
-        }
-    }
-
-    private func loadStatus() async {
-        let requestID = UUID()
-        let server = store.serverURL
-        statusRequestID = requestID
-        loadingStatus = true
-        settingsError = nil
-        defer {
-            if statusRequestID == requestID { loadingStatus = false }
-        }
-        do {
-            let response: ExtrasStatus = try await store.request("/api/status")
-            guard statusRequestID == requestID, server == store.serverURL, !Task.isCancelled else { return }
-            profile = response.profileURL
-            canLike = response.canLike
-            statusLoaded = true
-        } catch {
-            guard statusRequestID == requestID, server == store.serverURL, !Task.isCancelled else { return }
-            settingsError = "Не удалось загрузить настройки: \(extrasError(error))"
-        }
-    }
-
-    private func saveSettings() async {
-        guard !saving, statusLoaded, let profileURL = extrasNonempty(profile) else { return }
-        let server = store.serverURL
-        saving = true
-        settingsError = nil
-        settingsMessage = nil
-        defer { saving = false }
-        do {
-            let update = ExtrasSettingsUpdate(
-                profileURL: profileURL,
-                oauthToken: extrasNonempty(token),
-                datadomeCookie: extrasNonempty(cookie)
-            )
-            let body = try JSONEncoder().encode(update)
-            let response: ExtrasSettingsResponse = try await store.request("/api/settings", method: "PUT", body: body)
-            guard server == store.serverURL, !Task.isCancelled else { return }
-            profile = response.profileURL
-            // Never retain an entered secret after a successful update.
-            let tokenWasUpdated = extrasNonempty(token) != nil
-            token = ""
-            cookie = ""
-            if tokenWasUpdated { canLike = true }
-            settingsMessage = "Настройки сохранены."
-            await store.refresh()
-        } catch {
-            guard server == store.serverURL, !Task.isCancelled else { return }
-            settingsError = "Не удалось сохранить настройки: \(extrasError(error))"
         }
     }
 }

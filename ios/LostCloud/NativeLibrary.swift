@@ -135,23 +135,76 @@ private struct LibrarySyncRun: Decodable {
 private struct LibrarySyncIndicator: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @State private var rotating = false
 
     var body: some View {
-        Image(systemName: "arrow.triangle.2.circlepath")
-            .font(.system(size: 19, weight: .medium))
-            .foregroundStyle(Color.gray)
-            .rotationEffect(.degrees(rotating && !reduceMotion ? 360 : 0))
-            .animation(reduceMotion ? nil : Animation.timingCurve(0.42, 0.03, 0.23, 1, duration: 2)
-                .repeatForever(autoreverses: false), value: rotating && !reduceMotion)
+        SyncSymbol(rotating: !reduceMotion && scenePhase == .active)
             .frame(width: 32, height: 32)
             .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Идёт синхронизация")
-            .onAppear { rotating = true }
-            .onDisappear { rotating = false }
-            .onChange(of: scenePhase) { phase in
-                rotating = (phase == .active)
-            }
+    }
+}
+
+private struct SyncSymbol: UIViewRepresentable {
+    let rotating: Bool
+
+    func makeUIView(context: Context) -> SyncSymbolView {
+        SyncSymbolView(frame: .zero)
+    }
+
+    func updateUIView(_ view: SyncSymbolView, context: Context) {
+        view.rotating = rotating
+    }
+}
+
+private final class SyncSymbolView: UIView {
+    private let symbol = UIImageView()
+    private let rotationKey = "sync.rotation"
+    var rotating = false {
+        didSet { updateRotation() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        let config = UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)
+        symbol.image = UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration: config)
+        symbol.tintColor = .systemGray
+        symbol.contentMode = .center
+        symbol.frame = bounds
+        symbol.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(symbol)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateRotation()
+    }
+
+    private func updateRotation() {
+        let layer = symbol.layer
+        guard rotating, window != nil else {
+            layer.removeAnimation(forKey: rotationKey)
+            return
+        }
+        guard layer.animation(forKey: rotationKey) == nil else { return }
+
+        // Match speed across the loop boundary. Even the slowest part keeps
+        // moving at 75% of the average speed, without a pause between turns.
+        let turn = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        turn.values = (0...60).map { step -> NSNumber in
+            let angle = Double(step) * (2 * Double.pi / 60)
+            return NSNumber(value: angle - 0.25 * sin(angle))
+        }
+        turn.calculationMode = .linear
+        turn.duration = 2
+        turn.repeatCount = .infinity
+        // A recreated toolbar item joins the same cycle instead of restarting.
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        turn.beginTime = now - now.truncatingRemainder(dividingBy: turn.duration)
+        layer.add(turn, forKey: rotationKey)
     }
 }
 
@@ -861,7 +914,6 @@ struct LibraryScreen: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                filterSection
                 bannerSections
                 tracksSection
             }
@@ -1018,23 +1070,6 @@ struct LibraryScreen: View {
         visibleTracker.clear()
         pinnedIDs = LibraryPins.load(for: newServer)
         updateDisplayed()
-    }
-
-    @ViewBuilder
-    private var filterSection: some View {
-        if !library.tracks.isEmpty || activeFilter != .all || temporaryRevealActive {
-            Section {
-                Picker("Фильтр", selection: filterBinding) {
-                    ForEach(LibraryFilter.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityLabel("Быстрый фильтр медиатеки")
-            }
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            .listRowBackground(Color.clear)
-        }
     }
 
     @ViewBuilder
@@ -1507,7 +1542,7 @@ struct LibraryScreen: View {
             EmptyLibraryView(
                 icon: "person.crop.circle.badge.plus",
                 title: "Подключите профиль",
-                message: "Укажите сервер и профиль SoundCloud в настройках подключения.",
+                message: "Укажите адрес сервера в настройках приложения. Профиль SoundCloud подключается на сервере.",
                 primaryTitle: "Открыть настройки",
                 primaryDisabled: false,
                 primaryAction: {
