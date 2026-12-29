@@ -6,6 +6,7 @@ struct TransitionControl: View {
     @ObservedObject var player: PlayerStore
     var showsHeader = true
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(AppAccent.key) private var accentRGB = AppAccent.initial
     @State private var center = 160.0
     @State private var draft: FadeEdit?
     @State private var editing = false
@@ -21,7 +22,7 @@ struct TransitionControl: View {
     var body: some View {
         Section {
             VStack(spacing: 4) {
-                FadeGraph(value: value, dark: dark, update: { draft = $0 }, finish: { result in
+                FadeGraph(value: value, dark: dark, accent: UIColor(AppAccent.color(accentRGB)), update: { draft = $0 }, finish: { result in
                     draft = nil
                     if let result {
                         center = result.center
@@ -64,7 +65,7 @@ struct TransitionControl: View {
                             editing = true
                         } label: {
                             Text(PlaybackSettings.crossfadeLabel(value.seconds)).monospacedDigit()
-                                .font(.subheadline.weight(.semibold)).foregroundColor(.pink)
+                                .font(.subheadline.weight(.semibold)).foregroundColor(AppAccent.color(accentRGB))
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(dark ? Color(white: 0.17) : Color.white, in: Capsule())
                                 .frame(minHeight: 44)
@@ -120,6 +121,7 @@ private struct FadeEdit {
 private struct FadeGraph: UIViewRepresentable {
     let value: FadeEdit
     let dark: Bool
+    let accent: UIColor
     let update: (FadeEdit) -> Void
     let finish: (FadeEdit?) -> Void
 
@@ -148,7 +150,7 @@ private final class FadeView: UIView {
         let edit = graph.value
         let paper: UIColor = graph.dark ? .black : .white
         for incoming in [false, true] {
-            let ink: UIColor = incoming ? .systemPink : UIColor(white: graph.dark ? 0.94 : 0.17, alpha: 1)
+            let ink: UIColor = incoming ? graph.accent : UIColor(white: graph.dark ? 0.94 : 0.17, alpha: 1)
             let left = incoming ? edit.start : 6
             let right = incoming ? 314 : edit.end
             let mid = incoming ? 152.0 : 52.0

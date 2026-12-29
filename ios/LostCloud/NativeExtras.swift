@@ -110,6 +110,7 @@ struct SettingsScreen: View {
 
             Section {
                 Toggle("Предзагрузка следующих треков", isOn: $player.preloadEnabled)
+                    .tint(AppAccent.color(accentRGB))
             } header: {
                 Text("Воспроизведение")
             } footer: {
