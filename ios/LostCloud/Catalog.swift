@@ -102,6 +102,19 @@ struct Track: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+extension Track {
+    static func mixCoverTracks(_ tracks: [Track]) -> [Track] {
+        var seen = Set<String>()
+        var covers: [Track] = []
+        for track in tracks {
+            guard let url = track.artworkURL, !url.isEmpty, seen.insert(url).inserted else { continue }
+            covers.append(track)
+            if covers.count == 4 { break }
+        }
+        return covers
+    }
+}
+
 enum TrackSort: String, CaseIterable, Identifiable, Sendable {
     case likes = "Недавно в Likes", downloaded = "Недавно скачанные", released = "По дате выхода", recent = "Недавно добавленные", oldest = "Сначала старые", title = "Название", artist = "Исполнитель", short = "Короче", long = "Длиннее"
     var id: String { rawValue }

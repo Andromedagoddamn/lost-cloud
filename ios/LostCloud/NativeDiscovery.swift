@@ -1449,6 +1449,72 @@ private struct MixShelf: View {
 }
 
 @MainActor
+private struct MixArtwork: View {
+    let tracks: [Track]
+    let fallback: Track
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    let size: CGFloat
+
+    // Blend each pair first, then blend the two opaque rows. The centre
+    // receives equal contributions from all four covers without a dark seam.
+    private let edge: CGFloat = 0.61
+
+    private func blend(horizontal: Bool) -> LinearGradient {
+        LinearGradient(
+            stops: [.init(color: .clear, location: 1 - edge),
+                    .init(color: .black, location: edge)],
+            startPoint: horizontal ? .leading : .top,
+            endPoint: horizontal ? .trailing : .bottom
+        )
+    }
+
+    private func cover(_ track: Track, side: CGFloat) -> some View {
+        TrackArtwork(track: track, library: library, player: player, size: side, corner: 0,
+                     preferredPixels: side <= 110 ? 192 : 1024)
+    }
+
+    private func pair(_ left: Track, _ right: Track, height: CGFloat) -> some View {
+        cover(left, side: height)
+            .frame(width: size, height: height, alignment: .leading)
+            .overlay {
+                cover(right, side: height)
+                    .frame(width: size, height: height, alignment: .trailing)
+                    .mask(blend(horizontal: true))
+            }
+    }
+
+    var body: some View {
+        let covers = Track.mixCoverTracks(tracks)
+        let side = size * edge
+        Group {
+            if covers.count >= 3 {
+                pair(covers[0], covers[1], height: side)
+                    .frame(width: size, height: size, alignment: .top)
+                    .overlay {
+                        Group {
+                            if covers.count == 4 {
+                                pair(covers[2], covers[3], height: side)
+                            } else {
+                                cover(covers[2], side: size).frame(height: side).clipped()
+                            }
+                        }
+                        .frame(width: size, height: size, alignment: .bottom)
+                        .mask(blend(horizontal: false))
+                    }
+            } else if covers.count == 2 {
+                cover(covers[0], side: size)
+                    .overlay { cover(covers[1], side: size).mask(blend(horizontal: true)) }
+            } else {
+                cover(covers.first ?? fallback, side: size)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor
 private struct MixTile: View {
     let mix: Mix
     let first: Track
@@ -1463,7 +1529,7 @@ private struct MixTile: View {
             } label: {
                 VStack(alignment: .leading, spacing: 7) {
                     ZStack(alignment: .bottomLeading) {
-                        TrackArtwork(track: first, library: library, player: player, size: size, corner: 16)
+                        MixArtwork(tracks: mix.tracks, fallback: first, library: library, player: player, size: size)
                         LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .center, endPoint: .bottom)
                         HStack(spacing: 5) {
                             Image(systemName: "waveform").foregroundColor(accent)

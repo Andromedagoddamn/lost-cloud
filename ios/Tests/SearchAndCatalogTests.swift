@@ -122,6 +122,13 @@ private func testPages() {
 @main
 struct SearchAndCatalogTestsMain {
     static func main() {
+        let covers = [nil, "", "a", "a", "b", "c", "d", "e"].enumerated().map {
+            Track(id: String($0.offset), title: "", artist: "", artworkURL: $0.element)
+        }
+        check(Track.mixCoverTracks(covers).map { $0.id } == ["2", "4", "5", "6"], "Four distinct covers in queue order")
+        for count in 0...4 {
+            check(Track.mixCoverTracks(Array(covers.suffix(count))).count == count, "Short mix cover fallback")
+        }
         testSmartSearchParity()
         testFastSorting()
         testCatalogChanges()
