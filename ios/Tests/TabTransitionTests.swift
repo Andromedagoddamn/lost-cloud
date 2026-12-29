@@ -13,30 +13,25 @@ struct TabTransitionTests {
                         continue
                     }
                     let reverse = TabSlide(from: to, to: from, rightToLeft: rtl, reduceMotion: false)!
+                    let slide = motion!
+                    precondition(slide.style == (to == 3 ? .openSettings : from == 3 ? .closeSettings : .prism))
                     for width: CGFloat in [320, 393, 430, 852, 1024, 1366] {
-                        let travel = motion!.distance(width: width)
-                        precondition(abs(travel) == width && reverse.distance(width: width) == -travel)
-                        precondition((travel > 0) == (rtl ? from > to : from < to))
+                        precondition(slide.poses(at: 0, width: width).outgoing == TabSlide.Pose())
+                        precondition(slide.poses(at: 1, width: width).incoming == TabSlide.Pose())
+                        let mid = slide.poses(at: 0.5, width: width)
+                        precondition((mid.incoming.x > 0) == (rtl ? from > to : from < to))
+                        precondition(abs(mid.fringe) == (slide.style == .prism ? 1 : 0))
+                        for i in 0...128 {
+                            let t = CGFloat(i) / 128
+                            let a = slide.poses(at: t, width: width)
+                            let b = reverse.poses(at: 1 - t, width: width)
+                            precondition(a.outgoing == b.incoming && a.incoming == b.outgoing)
+                            precondition(a.fringe == -b.fringe)
+                        }
                     }
                 }
             }
         }
-        for hz in [30, 60, 90, 120] {
-            var peak: CGFloat = 0
-            var previous: CGFloat = 0
-            var fading = false
-            for frame in 0...Int(ceil(Double(hz) * TabSlide.duration)) {
-                let t = Double(frame) / Double(hz) / TabSlide.duration
-                let blur = TabSlide.blur(at: t)
-                precondition(blur >= 0 && blur < 2)
-                if blur < previous { fading = true }
-                if fading { precondition(blur <= previous) }
-                previous = blur
-                peak = max(peak, blur)
-            }
-            precondition(peak > 1.5 && previous == 0)
-        }
-        precondition(TabSlide.blur(at: 0) == 0 && TabSlide.blur(at: 1) == 0)
 
         // Include cancellation back to the source, tapping the same tab again,
         // and a final tap that supersedes a previously queued destination.

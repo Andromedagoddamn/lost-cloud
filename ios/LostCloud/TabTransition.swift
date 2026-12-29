@@ -1,21 +1,46 @@
 import Foundation
 
 struct TabSlide {
-    static let duration = 0.21
+    enum Style { case prism, openSettings, closeSettings }
+    let style: Style
+    var duration: Double { style == .prism ? 0.34 : 0.39 }
     private let direction: CGFloat
 
     init?(from: Int, to: Int, rightToLeft: Bool, reduceMotion: Bool) {
         guard from != to, !reduceMotion else { return nil }
+        style = to == 3 ? .openSettings : (from == 3 ? .closeSettings : .prism)
         direction = (to > from) != rightToLeft ? 1 : -1
     }
 
-    // One screen even when skipping intermediate tabs. No overshoot exposing the canvas.
-    func distance(width: CGFloat) -> CGFloat { direction * width }
+    struct Pose: Equatable {
+        var x: CGFloat = 0
+        var sx: CGFloat = 1
+        var sy: CGFloat = 1
+        var angle: CGFloat = 0
+        var radius: CGFloat = 0
+        var opacity: CGFloat = 1
+    }
 
-    static func blur(at phase: Double) -> CGFloat {
+    func poses(at phase: CGFloat, width: CGFloat) -> (outgoing: Pose, incoming: Pose, fringe: CGFloat) {
         let t = min(1, max(0, phase))
-        // Peak during the fast first quarter, then settle to a crisp resting page.
-        return CGFloat(17 * t * pow(1 - t, 3))
+        let p = t * t * (3 - 2 * t)
+        let peak = 4 * p * (1 - p)
+        if style == .prism {
+            let a = Pose(x: -direction * width * p, sx: 1 - 0.064 * peak, sy: 1 - 0.016 * peak)
+            var b = a
+            b.x = direction * width * (1 - p)
+            return (a, b, direction * peak)
+        }
+        // Settings is always the top sheet. Closing walks the opening path backwards.
+        let opening = style == .openSettings
+        let side = opening ? direction : -direction
+        let depth = opening ? p : 1 - p
+        let scale = 1 - 0.105 * depth
+        let base = Pose(x: -side * width * 0.11 * depth, sx: scale, sy: scale,
+                        opacity: 1 - 0.46 * depth)
+        let sheet = Pose(x: side * width * (1 - depth), sy: 1 - 0.023 * peak,
+                         angle: -side * 0.034 * peak, radius: 22 * peak)
+        return opening ? (base, sheet, 0) : (sheet, base, 0)
     }
 }
 
@@ -53,14 +78,6 @@ import SwiftUI
 @MainActor
 final class TabEffects: ObservableObject {
     @Published var phase = 0.0
-}
-
-struct TabSoftening: ViewModifier, Animatable {
-    var animatableData: Double
-
-    func body(content: Content) -> some View {
-        content.blur(radius: TabSlide.blur(at: animatableData))
-    }
 }
 
 final class MusicTabController: UITabBarController, UITabBarControllerDelegate {
@@ -142,7 +159,46 @@ private final class TabAnimator: NSObject, UIViewControllerAnimatedTransitioning
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        TabSlide.duration
+        slide.duration
+    }
+
+    // One static colour split for the departing page. Only opacity and transforms
+    // change during playback, so no frame-by-frame screen capture is required.
+    private func prismOverlay(for page: UIView, distance: CGFloat) -> UIImageView? {
+        let bounds = page.bounds
+        guard !bounds.isEmpty else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(2, 960 / max(bounds.width, bounds.height))
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
+        let rect = CGRect(origin: .zero, size: bounds.size)
+        var captured = false
+        let image = renderer.image { _ in
+            captured = page.drawHierarchy(in: rect, afterScreenUpdates: false)
+        }
+        guard captured else { return nil }
+        let split = renderer.image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.fill(rect)
+            for (color, dx) in [(UIColor.red, distance), (UIColor.cyan, -distance)] {
+                cg.saveGState()
+                cg.setBlendMode(.screen)
+                cg.beginTransparencyLayer(auxiliaryInfo: nil)
+                image.draw(in: rect.offsetBy(dx: dx, dy: 0))
+                cg.setFillColor(color.cgColor)
+                cg.setBlendMode(.multiply)
+                cg.fill(rect)
+                cg.endTransparencyLayer()
+                cg.restoreGState()
+            }
+        }
+        let overlay = UIImageView(image: split)
+        overlay.frame = bounds
+        overlay.alpha = 0
+        overlay.isUserInteractionEnabled = false
+        page.addSubview(overlay)
+        return overlay
     }
 
     func animateTransition(using context: UIViewControllerContextTransitioning) {
@@ -152,36 +208,55 @@ private final class TabAnimator: NSObject, UIViewControllerAnimatedTransitioning
             return
         }
         let container = context.containerView
-        let travel = slide.distance(width: container.bounds.width)
+        let width = container.bounds.width
         owner?.beginSlide()
+        let slide = self.slide
+        let fringe = slide.poses(at: 0.5, width: width).fringe
+        let overlay = fringe == 0 ? nil : prismOverlay(for: outgoing, distance: 1.65 * fringe)
         incoming.frame = context.finalFrame(for: destination)
-        container.addSubview(incoming)
-        incoming.layoutIfNeeded()
-        incoming.transform = CGAffineTransform(translationX: travel, y: 0)
-
-        // Only the two child views move. The native tab bar and player remain live.
-        let animator = UIViewPropertyAnimator(
-            duration: TabSlide.duration,
-            controlPoint1: CGPoint(x: 0.17, y: 0.88),
-            controlPoint2: CGPoint(x: 0.29, y: 1)
-        ) {
-            outgoing.transform = CGAffineTransform(translationX: -travel, y: 0)
-            incoming.transform = .identity
+        if slide.style == .closeSettings {
+            container.insertSubview(incoming, belowSubview: outgoing)
+        } else {
+            container.addSubview(incoming)
         }
-        animator.isUserInteractionEnabled = false
-        animator.addCompletion { [weak owner] _ in
+        incoming.layoutIfNeeded()
+        let sheet = slide.style == .openSettings ? incoming : outgoing
+        let oldRadius = sheet.layer.cornerRadius
+        let oldClip = sheet.clipsToBounds
+        if slide.style != .prism { sheet.clipsToBounds = true }
+        func apply(_ phase: CGFloat) {
+            let frame = slide.poses(at: phase, width: width)
+            for (page, pose) in [(outgoing, frame.outgoing), (incoming, frame.incoming)] {
+                page.transform = CGAffineTransform(translationX: pose.x, y: 0)
+                    .rotated(by: pose.angle).scaledBy(x: pose.sx, y: pose.sy)
+                page.alpha = pose.opacity
+            }
+            overlay?.alpha = 0.52 * abs(frame.fringe)
+            if slide.style != .prism {
+                sheet.layer.cornerRadius = oldRadius + frame.outgoing.radius + frame.incoming.radius
+            }
+        }
+        apply(0)
+        for effect in effects { effect.phase = 1 }
+        UIView.animateKeyframes(withDuration: slide.duration, delay: 0, options: [.calculationModeLinear]) {
+            for step in 1...20 {
+                UIView.addKeyframe(withRelativeStartTime: Double(step - 1) / 20, relativeDuration: 0.05) {
+                    apply(CGFloat(step) / 20)
+                }
+            }
+        } completion: { [weak owner] _ in
             let completed = !context.transitionWasCancelled
+            overlay?.removeFromSuperview()
             (completed ? outgoing : incoming).removeFromSuperview()
+            sheet.layer.cornerRadius = oldRadius
+            sheet.clipsToBounds = oldClip
             outgoing.transform = .identity
             incoming.transform = .identity
+            outgoing.alpha = 1
+            incoming.alpha = 1
             context.completeTransition(completed)
             owner?.finishSlide()
         }
-        // The destination must be laid out at phase zero on its first appearance.
-        withAnimation(.linear(duration: TabSlide.duration)) {
-            for effect in effects { effect.phase = 1 }
-        }
-        animator.startAnimation()
     }
 }
 

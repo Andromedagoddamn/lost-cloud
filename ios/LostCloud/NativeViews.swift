@@ -265,7 +265,7 @@ private struct TabMotionEffect: ViewModifier {
     @ObservedObject var effects: TabEffects
 
     func body(content: Content) -> some View {
-        content.modifier(TabSoftening(animatableData: effects.phase))
+        content
             // Re-emit the settled page's anchor even when its size never changed.
             .transformPreference(MiniPlayerFrameKey.self) { anchor in
                 if effects.phase != 0 { anchor = .zero }
