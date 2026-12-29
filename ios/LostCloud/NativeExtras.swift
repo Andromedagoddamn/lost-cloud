@@ -1,3 +1,5 @@
+import AuthenticationServices
+import SafariServices
 import SwiftUI
 import UIKit
 
@@ -88,23 +90,8 @@ struct SettingsScreen: View {
                 }
             }
 
-            Section {
-                Link(destination: URL(string: "https://soundcloud.com/signin")!) {
-                    Label("Войти в SoundCloud через Google", systemImage: "person.crop.circle")
-                }
-                Link(destination: URL(string: "https://soundcloud.com/discover")!) {
-                    Label("Мои рекомендации", systemImage: "arrow.up.right.square")
-                }
-            } header: {
-                Text("SoundCloud на iPhone")
-            } footer: {
-                Text("На странице входа выберите «Continue with Google». Личные миксы откроются в SoundCloud. Вход на телефоне не подключает аккаунт к серверу.")
-            }
-
-            if let status = store.status {
-                SoundCloudSettings(store: store, status: status)
-                    .id(store.serverURL)
-            }
+            SoundCloudSettings(store: store, player: player)
+                .id(store.serverURL)
 
             TransitionControl(player: player)
 
@@ -376,108 +363,271 @@ private struct ExtrasHistoryTracks: View {
     }
 }
 
+private struct PublicProfile: Decodable {
+    let url: String
+    let name: String
+    let avatar: URL?
+}
+
+/// A browser session belongs to SoundCloud. Only the server can confirm authorization.
+@MainActor
+private final class AccountAuthorization: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+    @Published private(set) var busy = false
+    @Published var error: String?
+    private var session: ASWebAuthenticationSession?
+    private weak var window: UIWindow?
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        window ?? ASPresentationAnchor()
+    }
+
+    func start(_ store: LibraryStore) {
+        guard !busy else { return }
+        guard let active = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive })?.windows.first(where: { $0.isKeyWindow }) else {
+            error = "Не удалось открыть окно авторизации."
+            return
+        }
+        window = active
+        error = nil
+        let server = store.serverURL
+        let auth = ASWebAuthenticationSession(url: store.url("/api/soundcloud/connect?ios=1"),
+                                              callbackURLScheme: "lostcloud-auth") { [weak self] url, problem in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.session = nil
+                defer { self.busy = false }
+                guard server == store.serverURL else { return }
+                if (problem as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+                    || url?.path == "/cancelled" { return }
+                guard url?.host == "soundcloud", url?.path == "/complete" else {
+                    self.error = "SoundCloud не подтвердил вход. Повторите попытку."
+                    return
+                }
+                await store.refresh()
+                if server == store.serverURL && store.status?.soundcloudAuth != "connected" {
+                    self.error = "Не удалось подтвердить подключение на сервере."
+                }
+            }
+        }
+        auth.presentationContextProvider = self
+        session = auth
+        busy = auth.start()
+        if !busy {
+            session = nil
+            error = "Не удалось запустить авторизацию SoundCloud."
+        }
+    }
+}
+
+private struct SharedPage: Identifiable {
+    let id = UUID()
+    let url: URL
+    let title: String
+}
+
+private final class OpenInLostCloud: UIActivity {
+    let action: () -> Void
+    init(action: @escaping () -> Void) {
+        self.action = action
+        super.init()
+    }
+    override var activityType: UIActivity.ActivityType? { UIActivity.ActivityType("lostcloud.open") }
+    override var activityTitle: String? { "Открыть в LostCloud" }
+    override var activityImage: UIImage? { UIImage(systemName: "waveform") }
+    override func canPerform(withActivityItems activityItems: [Any]) -> Bool { true }
+    override func perform() {
+        activityDidFinish(true)
+        action()
+    }
+}
+
+private struct PhoneSoundCloud: UIViewControllerRepresentable {
+    let selected: (SharedPage) -> Void
+
+    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+        let selected: (SharedPage) -> Void
+        init(_ selected: @escaping (SharedPage) -> Void) { self.selected = selected }
+
+        func safariViewController(_ controller: SFSafariViewController, activityItemsFor url: URL,
+                                  title: String?) -> [UIActivity] {
+            guard url.scheme == "https", let host = url.host?.lowercased(),
+                  ["soundcloud.com", "m.soundcloud.com", "www.soundcloud.com"].contains(host),
+                  url.user == nil, url.password == nil, url.port == nil,
+                  url.pathComponents.count >= 3 else { return [] }
+            let page = SharedPage(url: url, title: title ?? "SoundCloud")
+            return [OpenInLostCloud { [weak self] in self?.selected(page) }]
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selected) }
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let view = SFSafariViewController(url: URL(string: "https://soundcloud.com/discover")!)
+        view.delegate = context.coordinator
+        view.dismissButtonStyle = .done
+        view.preferredControlTintColor = UIColor(AppAccent.color(UserDefaults.standard.object(forKey: AppAccent.key) as? Int ?? AppAccent.initial))
+        return view
+    }
+
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
+
 @MainActor
 private struct SoundCloudSettings: View {
     @ObservedObject var store: LibraryStore
-    let status: ServerStatus
-    @State private var profile = ""
-    @State private var pendingLogin = false
+    @ObservedObject var player: PlayerStore
+    @StateObject private var authorization = AccountAuthorization()
+    @State private var pendingPage: SharedPage?
+    @State private var selectedPage: SharedPage?
+    @State private var details: PublicProfile?
+    @State private var draft = ""
+    @State private var editing = false
+    @State private var showingPhone = false
     @State private var busy = false
     @State private var confirmDisconnect = false
     @State private var failure: String?
-    @Environment(\.openURL) private var openURL
-
     private struct Reply: Decodable {}
-    private var connected: Bool { status.soundcloudAuth == "connected" }
-    private var expired: Bool { status.soundcloudAuth == "expired" }
-    private var address: String { profile.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var status: ServerStatus? { store.status }
+    private var profileURL: String { status?.profileURL ?? "" }
+    private var account: Bool { status?.soundcloudAuth == "connected" }
+    private var expired: Bool { status?.soundcloudAuth == "expired" }
+    private var supportsAuth: Bool {
+        status?.soundcloudConfigured == true && status?.soundcloudSource == "oauth"
+    }
+    private var handle: String { URL(string: profileURL)?.lastPathComponent ?? "" }
+    private var address: String {
+        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.contains("://") { return value }
+        return "https://soundcloud.com/" + value.trimmingCharacters(in: CharacterSet(charactersIn: "@/"))
+    }
 
     var body: some View {
         Section {
-            if status.soundcloudAuth != nil {
-                HStack {
-                    Circle().fill(connected ? Color.green : expired ? Color.orange : Color.gray)
-                        .frame(width: 9, height: 9).accessibilityHidden(true)
-                    Text(connected ? "Подключён" : expired ? "Сессия истекла" : "Публичный доступ")
+            Button {
+                draft = profileURL
+                failure = nil
+                editing = true
+            } label: {
+                HStack(spacing: 14) {
+                    ArtistAvatar(url: details?.avatar, size: 52)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(details?.name ?? (handle.isEmpty ? "Выбрать профиль" : handle))
+                            .font(.headline).foregroundColor(.primary).lineLimit(1)
+                        Text(handle.isEmpty ? "Имя или ссылка" : "@" + handle)
+                            .font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                    }
                     Spacer()
-                    if connected, let name = status.soundcloudUsername {
-                        Text(name).foregroundColor(.secondary).lineLimit(1)
-                    }
-                }
+                    Image(systemName: "pencil").foregroundColor(.secondary)
+                }.contentShape(Rectangle())
             }
-            TextField("https://soundcloud.com/username", text: $profile)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityLabel("Профиль SoundCloud")
-            if address != status.profileURL {
-                Button("Сохранить профиль") { perform("/api/settings", profileURL: address) }
-                    .disabled(address.isEmpty || status.syncRunning)
-            }
-            if status.soundcloudConfigured == true && !connected {
-                Button {
-                    failure = nil
-                    pendingLogin = true
-                    openURL(store.url("/api/soundcloud/connect")) { opened in
-                        if !opened {
-                            pendingLogin = false
-                            failure = "Не удалось открыть браузер."
-                        }
-                    }
-                } label: {
-                    Label(status.soundcloudSource == "desktop" ? "Как подключить компьютер" : "Подключить аккаунт к серверу", systemImage: "desktopcomputer")
-                }
-            }
-            if connected || expired {
+            .buttonStyle(.plain)
+            .accessibilityHint("Изменить профиль для синхронизации лайков")
+            if account {
+                Label(status?.soundcloudUsername ?? "Аккаунт подключён", systemImage: "checkmark.circle.fill")
                 Button("Обновить сессию") { perform("/api/soundcloud/refresh-session") }
+            } else if supportsAuth {
+                Button { authorization.start(store) } label: {
+                    Label(expired ? "Войти повторно" : "Войти в SoundCloud", systemImage: "person.crop.circle.badge.plus")
+                }
+            } else {
+                Button { showingPhone = true } label: {
+                    Label("SoundCloud на iPhone", systemImage: "person.crop.circle")
+                }
+            }
+            if account || expired {
                 Button("Отключить аккаунт", role: .destructive) { confirmDisconnect = true }
-                    .confirmationDialog("Отключить SoundCloud на этом сервере для всех устройств?",
+                    .confirmationDialog("Отключить SoundCloud для всех устройств сервера?",
                                         isPresented: $confirmDisconnect, titleVisibility: .visible) {
                         Button("Отключить", role: .destructive) { perform("/api/soundcloud/disconnect") }
                     }
             }
-            if busy { ProgressView() }
-            if let failure = failure { Text(failure).foregroundColor(.red) }
+            if busy || authorization.busy { ProgressView() }
+            if let message = failure ?? authorization.error {
+                Text(message).font(.footnote).foregroundColor(.red)
+            }
         } header: {
-            Text("Профиль на сервере")
+            Text("SoundCloud")
         } footer: {
-            if status.soundcloudSource == "desktop" && !connected {
-                Text("Для архива и похожих треков достаточно публичного профиля. Подключение на компьютере необязательно.")
-            } else if status.soundcloudConfigured == true && !connected {
-                Text("В браузере выберите Google, если SoundCloud предложит этот способ. После входа вернитесь в приложение.")
-            } else if !connected {
-                Text("Для публичных лайков достаточно ссылки на профиль. Вход в SoundCloud настраивается на сервере.")
+            if !account {
+                if supportsAuth {
+                    Text("Выберите Google в окне SoundCloud и подтвердите подключение к серверу.")
+                } else {
+                    Text("Вход через Google действует в окне SoundCloud. Чтобы перенести публичный трек или плейлист, выберите «Поделиться» → «Открыть в LostCloud».")
+                }
             }
         }
-        .disabled(busy)
-        .onAppear { profile = status.profileURL }
-        .onChange(of: status.profileURL) { profile = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            guard pendingLogin else { return }
-            pendingLogin = false
-            perform(nil)
+        .disabled(busy || authorization.busy)
+        .sheet(isPresented: $showingPhone, onDismiss: {
+            selectedPage = pendingPage
+            pendingPage = nil
+        }) {
+            PhoneSoundCloud { page in
+                pendingPage = page
+                showingPhone = false
+            }.ignoresSafeArea()
+        }
+        .sheet(item: $selectedPage) { page in
+            NavigationView {
+                AccountDestination(title: page.title, url: page.url.absoluteString, library: store, player: player)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { selectedPage = nil }
+                        }
+                    }
+            }.navigationViewStyle(.stack)
+        }
+        .sheet(isPresented: $editing) { editor }
+        .task(id: profileURL) {
+            details = nil
+            guard !profileURL.isEmpty else { return }
+            let info: PublicProfile? = try? await store.request("/api/discovery/profile")
+            if !Task.isCancelled, info?.url == profileURL { details = info }
         }
     }
 
-    private func perform(_ path: String?, profileURL: String? = nil) {
+    private var editor: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Профиль для синхронизации"), footer: Text("Смена профиля меняет источник лайков для всех устройств. Скачанные треки останутся в архиве.")) {
+                    TextField("@имя или ссылка на SoundCloud", text: $draft)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if status?.syncRunning == true { Text("Дождитесь окончания синхронизации.") }
+                }
+                if busy { ProgressView() }
+                if let failure = failure { Text(failure).foregroundColor(.red) }
+            }
+            .navigationTitle("Профиль")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { editing = false; failure = nil }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Сохранить") { perform("/api/settings", profileURL: address) }
+                        .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || address == profileURL || status?.syncRunning == true)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func perform(_ path: String, profileURL: String? = nil) {
         guard !busy else { return }
         busy = true
         failure = nil
+        authorization.error = nil
         let server = store.serverURL
         Task {
             defer { busy = false }
             guard server == store.serverURL else { return }
             do {
-                if let path = path {
-                    let body = try profileURL.map { try JSONEncoder().encode(["profile_url": $0]) }
-                    let _: Reply = try await store.request(path, method: body == nil ? "POST" : "PUT", body: body)
-                }
+                let body = try profileURL.map { try JSONEncoder().encode(["profile_url": $0]) }
+                let _: Reply = try await store.request(path, method: body == nil ? "POST" : "PUT", body: body)
+                editing = false
             } catch {
                 failure = extrasError(error)
             }
             guard server == store.serverURL else { return }
             if !(await store.refresh()), failure == nil { failure = store.errorMessage }
-            if profileURL != nil && failure == nil { profile = store.status?.profileURL ?? profile }
         }
     }
 }
