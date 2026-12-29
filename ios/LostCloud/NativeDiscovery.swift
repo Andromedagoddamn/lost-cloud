@@ -541,22 +541,8 @@ struct DiscoveryScreen: View {
 
     @ViewBuilder
     private var emptyQuerySections: some View {
-        if history.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: "sparkle.magnifyingglass")
-                    .font(.system(size: 34))
-                    .foregroundColor(accent)
-                    .accessibilityHidden(true)
-                Text("Ищите дальше")
-                    .font(.title2.weight(.bold))
-                Text("Найдите трек или исполнителя в SoundCloud, послушайте или добавьте в свой архив.")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-            }
-            .padding(.vertical, 24)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-        }
+        RecommendationSections(library: library, player: player, compact: true)
+            .id(library.serverURL)
 
         if !history.isEmpty {
             Section {
@@ -1286,61 +1272,100 @@ struct RecommendationsScreen: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: PlayerStore
     @Environment(\.dismiss) private var dismiss
+    @State private var refreshID = UUID()
+
+    var body: some View {
+        NavigationView {
+            List {
+                RecommendationSections(library: library, player: player, compact: false)
+                    .id(library.serverURL)
+            }
+            .screenCanvas()
+            .id(refreshID)
+            .refreshable { refreshID = UUID() }
+            .navigationTitle("Для вас")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+@MainActor
+private struct RecommendationSections: View {
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    let compact: Bool
+    @State private var expanded: Set<String> = []
     @State private var selections: [LocalSelections.Collection] = []
     @State private var localFailure: String?
     @State private var loading = true
 
     var body: some View {
-        NavigationView {
-            List {
-                if library.status?.soundcloudAuth == "connected" {
-                    SoundCloudCollections(library: library)
-                        .id(library.status?.soundcloudUsername)
-                } else if library.status?.soundcloudAuth == "expired" {
-                    Section(header: Text("SoundCloud")) {
-                        Text("Сессия истекла. Войдите снова в настройках.")
-                            .foregroundColor(.secondary)
-                    }
+        Section(header: Text("Для вас")) {
+            Link(destination: URL(string: "https://soundcloud.com/discover")!) {
+                Label("Личные миксы в SoundCloud", systemImage: "arrow.up.right.square")
+            }
+        }
+        if let seed = selections.first?.tracks.first ?? library.tracks.first {
+            RelatedSelection(seed: seed, library: library, player: player)
+                .id(seed.id)
+        }
+        if library.status?.soundcloudAuth == "connected" {
+            SoundCloudCollections(library: library)
+                .id(library.status?.soundcloudUsername)
+        } else if library.status?.soundcloudAuth == "expired" {
+            Section(header: Text("SoundCloud")) {
+                Text("Сессия истекла. Войдите снова в настройках.")
+                    .foregroundColor(.secondary)
+            }
+        }
+        if loading {
+            ProgressView("Загрузка подборок…")
+                .task { await load() }
+        } else if let failure = localFailure {
+            Section {
+                Text(failure).foregroundColor(.secondary)
+                Button("Повторить") { loading = true }
+            }
+        } else if selections.isEmpty {
+            Text("Слушайте музыку из медиатеки, чтобы здесь появились подборки.")
+                .foregroundColor(.secondary)
+        }
+        ForEach(selections.indices, id: \.self) { index in
+            let selection = selections[index]
+            let isExpanded = expanded.contains(selection.title)
+            let limit = compact && !isExpanded ? 3 : selection.tracks.count
+            Section(header: Text(selection.title)) {
+                ForEach(selection.tracks.prefix(limit)) { track in
+                    DiscoveryTrackRow(track: track, queue: selection.tracks,
+                                      library: library, player: player, showArchiveButton: false)
                 }
-                if loading {
-                    ProgressView("Загрузка подборок…")
-                } else if let failure = localFailure {
-                    Text(failure).foregroundColor(.secondary)
-                } else if selections.isEmpty {
-                    Text("Слушайте музыку из медиатеки, чтобы здесь появились подборки.")
-                        .foregroundColor(.secondary)
-                }
-                ForEach(selections.indices, id: \.self) { index in
-                    let selection = selections[index]
-                    Section(header: Text(selection.title)) {
-                        ForEach(selection.tracks) { track in
-                            DiscoveryTrackRow(track: track, queue: selection.tracks,
-                                              library: library, player: player, showArchiveButton: false)
+                if compact && selection.tracks.count > 3 {
+                    Button(isExpanded ? "Свернуть" : "Показать все (\(selection.tracks.count))") {
+                        if isExpanded {
+                            expanded.remove(selection.title)
+                        } else {
+                            expanded.insert(selection.title)
                         }
                     }
+                    .foregroundColor(accent)
                 }
             }
-            .screenCanvas()
-            .navigationTitle("Для вас")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
-            }
-            .task { await load() }
-            .refreshable { await load() }
         }
-        .navigationViewStyle(.stack)
     }
 
     private func load() async {
         let server = library.serverURL
-        defer { loading = false }
+        defer { if !Task.isCancelled { loading = false } }
         do {
             let response: LocalSelections = try await library.request("/api/recommendations")
             guard server == library.serverURL, !Task.isCancelled else { return }
             selections = response.items.filter { !$0.tracks.isEmpty }
             localFailure = nil
         } catch {
-            if !Task.isCancelled { localFailure = "Подборки медиатеки недоступны. Потяните вниз для повтора." }
+            if !Task.isCancelled { localFailure = "Подборки медиатеки недоступны." }
         }
     }
 }
@@ -1393,6 +1418,55 @@ private struct SoundCloudCollections: View {
             _ = await library.refresh()
         } catch {
             if !Task.isCancelled { failed = true }
+        }
+    }
+}
+
+@MainActor
+private struct RelatedSelection: View {
+    let seed: Track
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    @State private var tracks: [Track] = []
+    @State private var loading = false
+    @State private var failure: String?
+    @State private var expanded = false
+
+    var body: some View {
+        Section(header: Text("Похожие на «" + seed.title + "»").lineLimit(2)) {
+            if loading {
+                ProgressView("Ищем похожие треки…")
+                    .task { await load() }
+            } else if tracks.isEmpty {
+                if let failure = failure {
+                    Text(failure).foregroundColor(.secondary)
+                }
+                Button { loading = true } label: {
+                    Label(failure == nil ? "Подобрать треки" : "Повторить", systemImage: "waveform")
+                }
+            } else {
+                ForEach(tracks.prefix(expanded ? tracks.count : 3)) { track in
+                    DiscoveryTrackRow(track: track, queue: tracks, library: library, player: player)
+                }
+                if tracks.count > 3 {
+                    Button(expanded ? "Свернуть" : "Показать все (\(tracks.count))") {
+                        expanded.toggle()
+                    }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        let server = library.serverURL
+        defer { if !Task.isCancelled { loading = false } }
+        do {
+            let station = try await TrackStation.tracks(for: seed, server: server)
+            guard !Task.isCancelled, server == library.serverURL else { return }
+            tracks = Array(station.dropFirst())
+            failure = nil
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 }

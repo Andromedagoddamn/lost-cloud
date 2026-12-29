@@ -88,6 +88,19 @@ struct SettingsScreen: View {
                 }
             }
 
+            Section {
+                Link(destination: URL(string: "https://soundcloud.com/signin")!) {
+                    Label("Войти в SoundCloud через Google", systemImage: "person.crop.circle")
+                }
+                Link(destination: URL(string: "https://soundcloud.com/discover")!) {
+                    Label("Мои рекомендации", systemImage: "arrow.up.right.square")
+                }
+            } header: {
+                Text("SoundCloud на iPhone")
+            } footer: {
+                Text("На странице входа выберите «Continue with Google». Личные миксы откроются в SoundCloud. Вход на телефоне не подключает аккаунт к серверу.")
+            }
+
             if let status = store.status {
                 SoundCloudSettings(store: store, status: status)
                     .id(store.serverURL)
@@ -411,7 +424,7 @@ private struct SoundCloudSettings: View {
                         }
                     }
                 } label: {
-                    Label(expired ? "Войти повторно" : "Войти в SoundCloud", systemImage: "safari")
+                    Label(status.soundcloudSource == "desktop" ? "Как подключить компьютер" : "Подключить аккаунт к серверу", systemImage: "desktopcomputer")
                 }
             }
             if connected || expired {
@@ -425,9 +438,11 @@ private struct SoundCloudSettings: View {
             if busy { ProgressView() }
             if let failure = failure { Text(failure).foregroundColor(.red) }
         } header: {
-            Text("SoundCloud")
+            Text("Профиль на сервере")
         } footer: {
-            if status.soundcloudConfigured == true && !connected {
+            if status.soundcloudSource == "desktop" && !connected {
+                Text("Для архива и похожих треков достаточно публичного профиля. Подключение на компьютере необязательно.")
+            } else if status.soundcloudConfigured == true && !connected {
                 Text("В браузере выберите Google, если SoundCloud предложит этот способ. После входа вернитесь в приложение.")
             } else if !connected {
                 Text("Для публичных лайков достаточно ссылки на профиль. Вход в SoundCloud настраивается на сервере.")

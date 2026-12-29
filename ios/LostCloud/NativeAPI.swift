@@ -4,6 +4,7 @@ import Foundation
 struct ServerStatus: Codable {
     var connected: Bool
     var soundcloudAuth: String?
+    var soundcloudSource: String?
     var soundcloudConfigured: Bool?
     var soundcloudUsername: String?
     var canLike: Bool
@@ -19,6 +20,7 @@ struct ServerStatus: Codable {
     enum CodingKeys: String, CodingKey {
         case connected, error
         case soundcloudAuth = "soundcloud_auth"
+        case soundcloudSource = "soundcloud_auth_source"
         case soundcloudConfigured = "soundcloud_configured"
         case soundcloudUsername = "soundcloud_username"
         case canLike = "can_like"
@@ -35,6 +37,7 @@ struct ServerStatus: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         connected = try container.decodeIfPresent(Bool.self, forKey: .connected) ?? false
         soundcloudAuth = try container.decodeIfPresent(String.self, forKey: .soundcloudAuth)
+        soundcloudSource = try container.decodeIfPresent(String.self, forKey: .soundcloudSource)
         soundcloudConfigured = try container.decodeIfPresent(Bool.self, forKey: .soundcloudConfigured)
         soundcloudUsername = try container.decodeIfPresent(String.self, forKey: .soundcloudUsername)
         canLike = try container.decodeIfPresent(Bool.self, forKey: .canLike) ?? false
