@@ -96,12 +96,31 @@ struct SettingsScreen: View {
             TransitionControl(player: player)
 
             Section {
-                Toggle("Предзагрузка следующих треков", isOn: $player.preloadEnabled)
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Предзагрузка треков")
+                        Spacer()
+                        Text(player.preloadCount == 0 ? "Выкл." : String(player.preloadCount))
+                            .monospacedDigit().foregroundColor(AppAccent.color(accentRGB))
+                    }
+                    Slider(value: Binding(
+                        get: { Double(player.preloadCount) },
+                        set: { player.preloadCount = Int($0.rounded()) }
+                    ), in: 0...Double(PlaybackSettings.maxPreloadCount), step: 1) {
+                        Text("Предзагрузка следующих треков")
+                    } minimumValueLabel: {
+                        Text("0")
+                    } maximumValueLabel: {
+                        Text(String(PlaybackSettings.maxPreloadCount))
+                    }
                     .tint(AppAccent.color(accentRGB))
+                    .accessibilityValue(player.preloadCount == 0 ? "Выключено" : String(player.preloadCount))
+                }
+                .padding(.vertical, 4)
             } header: {
                 Text("Воспроизведение")
             } footer: {
-                Text("Предзагрузка заранее подготавливает 3 следующих трека в очереди и их обложки для мгновенного переключения.")
+                Text("Сколько треков и обложек загружать заранее. При 0 предзагрузка отключена.")
             }
 
             Section {

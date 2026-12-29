@@ -208,8 +208,7 @@ struct PlayerTransition: View {
                                 MiniPlayerProgressLine(
                                     player: player,
                                     trackID: track.id,
-                                    isPlaying: isPhasePlaying,
-                                    isActive: uiActive && p < 0.05 && !dragTouchActive
+                                    clock: player.clock
                                 )
                                 .id(track.id)
                                 .allowsHitTesting(false)
@@ -379,8 +378,7 @@ struct PlayerTransition: View {
                             NowPlayingProgress(
                                 player: player,
                                 trackID: track.id,
-                                isPlaying: isPhasePlaying,
-                                isActive: uiActive && p > 0.98 && !dragTouchActive
+                                clock: player.clock
                             )
                             .id(track.id)
                             .frame(width: detailWidth)
@@ -1029,13 +1027,10 @@ private struct PlayerControlGlyph: View {
 private struct MiniPlayerProgressLine: View {
     @ObservedObject var player: PlayerStore
     let trackID: String
-    let isPlaying: Bool
-    let isActive: Bool
-    @State private var eventTick: Double = 0
+    @ObservedObject var clock: PlaybackClock
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.30, paused: !isActive || !isPlaying)) { _ in
-            let _ = eventTick
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !player.isPlaying)) { _ in
             let duration = player.duration.isFinite ? player.duration : 0
             if duration > 0, player.current?.id == trackID {
                 let position = min(duration, max(0, player.displayPosition))
@@ -1052,9 +1047,6 @@ private struct MiniPlayerProgressLine: View {
             } else {
                 Color.clear.frame(height: 0)
             }
-        }
-        .onReceive(player.clock.$elapsed) { value in
-            if !isPlaying { eventTick = value }
         }
     }
 }
@@ -1097,15 +1089,14 @@ private struct MiniNeighborCard: View {
 private struct NowPlayingProgress: View {
     @ObservedObject var player: PlayerStore
     let trackID: String
-    let isPlaying: Bool
-    let isActive: Bool
+    @ObservedObject var clock: PlaybackClock
     @State private var editing = false
     @State private var sliderValue: Double = 0
-    @State private var pausedClockTick: Double = 0
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.25, paused: !isActive || !isPlaying || editing)) { _ in
-            let _ = pausedClockTick
+        // Observe AVPlayer ticks even when the animation schedule is suspended.
+        // Between ticks sample the actual audio time, never an extrapolated timer.
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !player.isPlaying || editing)) { _ in
             let duration = player.duration.isFinite ? max(0, player.duration) : 0
             let position = min(duration, max(0, editing ? sliderValue : player.displayPosition))
             VStack(spacing: 3) {
@@ -1116,8 +1107,13 @@ private struct NowPlayingProgress: View {
                     if !editing { player.seek(value) }
                 }), in: 0...max(duration, 1), onEditingChanged: { active in
                     guard player.current?.id == trackID else { return }
-                    if active { sliderValue = player.displayPosition; editing = true }
-                    else if editing { editing = false; player.seek(sliderValue) }
+                    if active {
+                        sliderValue = player.displayPosition
+                        editing = true
+                    } else if editing {
+                        player.seek(sliderValue)
+                        editing = false
+                    }
                 })
                 .disabled(duration <= 0)
                 .tint(nowPlayingAccent)
@@ -1128,9 +1124,6 @@ private struct NowPlayingProgress: View {
                     Text("−" + timeString(max(0, duration - position)))
                 }.font(.caption.monospacedDigit()).foregroundColor(.secondary).allowsHitTesting(false).accessibilityHidden(true)
             }
-        }
-        .onReceive(player.clock.$elapsed) { value in
-            if !isPlaying && !editing { pausedClockTick = value }
         }
     }
 }

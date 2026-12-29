@@ -193,9 +193,11 @@ final class PlayerStore: ObservableObject {
             if let activeDeck { scheduleFadeBoundary(for: activeDeck) }
         }
     }
-    @Published var preloadEnabled: Bool {
+    private var preloadEnabled: Bool { preloadCount > 0 }
+    @Published var preloadCount: Int {
         didSet {
-            UserDefaults.standard.set(preloadEnabled, forKey: PlaybackSettings.preloadKey)
+            guard preloadCount != oldValue else { return }
+            UserDefaults.standard.set(preloadCount, forKey: PlaybackSettings.preloadCountKey)
             if preloadEnabled {
                 refreshLookahead()
             } else {
@@ -320,11 +322,7 @@ final class PlayerStore: ObservableObject {
         } else {
             crossfadeSeconds = PlaybackSettings.defaultCrossfade
         }
-        if defaults.object(forKey: PlaybackSettings.preloadKey) != nil {
-            preloadEnabled = defaults.bool(forKey: PlaybackSettings.preloadKey)
-        } else {
-            preloadEnabled = true
-        }
+        preloadCount = PlaybackSettings.savedPreloadCount(in: defaults)
 
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let root = support.appendingPathComponent("LostCloudOffline", isDirectory: true)
@@ -1659,7 +1657,7 @@ final class PlayerStore: ObservableObject {
         }
     }
 
-    // MARK: - Standby Pre-warming & 3-Track Deduplicated Preloading
+    // MARK: - Standby Pre-warming & Deduplicated Preloading
 
     private func expectedAutomaticNextTrack() -> Track? {
         switch queueState.automaticAction(sleepTimer: sleepTimerOption) {
@@ -1762,7 +1760,7 @@ final class PlayerStore: ObservableObject {
         preloadTask = nil
 
         let upcomingTracks = queueState.upcomingPreloadItems(
-            limit: PlaybackSettings.preloadCount,
+            limit: preloadCount,
             sleepTimer: sleepTimerOption,
             resourceKey: \.id
         )
@@ -1786,31 +1784,30 @@ final class PlayerStore: ObservableObject {
             // Never request next audio files or artwork over the network when preload is disabled.
             guard self.preloadEnabled else { return }
 
-            // Warm full-size covers for deduplicated upcoming tracks for smooth swiping.
-            for track in upcomingTracks {
-                guard !Task.isCancelled, self.serverURL == server, self.preloadEnabled else { return }
-                let local = self.offlineArtworkURL(for: track)
-                let remote = self.artworkURL(track, baseURL: server)
-                Task(priority: .utility) {
-                    _ = await ArtworkLoader.image(local: local, remote: remote, pixels: 1024)
-                }
-            }
+            // Keep at most one speculative cover request in flight alongside audio.
+            async let covers: Void = self.warmCovers(upcomingTracks, server: server)
+            await self.warmAudio(upcomingTracks, endpoint: endpoint, server: server, queueVersion: queueVersion)
+            _ = await covers
+        }
+    }
 
-            guard self.wantsPlayback || self.isPlaying else { return }
+    private func warmCovers(_ tracks: [Track], server: URL) async {
+        for track in tracks {
+            guard !Task.isCancelled, serverURL == server, preloadEnabled else { return }
+            _ = await ArtworkLoader.image(local: offlineArtworkURL(for: track),
+                                          remote: artworkURL(track, baseURL: server),
+                                          pixels: 1024, priority: .utility)
+        }
+    }
 
-            // Preload deduplicated upcoming audio resources sequentially (+1 -> +2 -> +3) so Track +1 gets
-            // 100% of available bandwidth before Track +2 begins.
-            for track in upcomingTracks {
-                guard !Task.isCancelled, self.serverURL == server, self.preloadEnabled,
-                      self.queueState.version == queueVersion else { return }
-                if self.isOffline(track) || self.downloads[track.id] != nil || self.preloadFailedIDs.contains(track.id) {
-                    continue
-                }
-                if self.activeDeck?.track.id == track.id {
-                    continue
-                }
-                await self.preloadSingleTrack(track, endpoint: endpoint, server: server)
-            }
+    private func warmAudio(_ tracks: [Track], endpoint: URL, server: URL, queueVersion: Int) async {
+        guard wantsPlayback || isPlaying else { return }
+        for track in tracks {
+            guard !Task.isCancelled, serverURL == server, preloadEnabled,
+                  queueState.version == queueVersion else { return }
+            if isOffline(track) || downloads[track.id] != nil || preloadFailedIDs.contains(track.id)
+                || activeDeck?.track.id == track.id { continue }
+            await preloadSingleTrack(track, endpoint: endpoint, server: server)
         }
     }
 

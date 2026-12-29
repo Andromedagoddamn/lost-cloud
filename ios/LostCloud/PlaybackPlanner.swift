@@ -90,7 +90,18 @@ enum PlaybackSettings {
     static let defaultCrossfade: Double = 4.0
     static let crossfadeStep = 0.01
     static let maxCrossfade: Double = 12.0
-    static let preloadCount: Int = 3
+    static let defaultPreloadCount = 3
+    static let maxPreloadCount = 15
+    static let preloadCountKey = "lostcloud.playback.preload.count"
+
+    static func savedPreloadCount(in defaults: UserDefaults) -> Int {
+        if defaults.object(forKey: preloadCountKey) != nil {
+            return min(maxPreloadCount, max(0, defaults.integer(forKey: preloadCountKey)))
+        }
+        // Preserve the toggle from versions through 2.17.
+        if defaults.object(forKey: preloadKey) != nil && !defaults.bool(forKey: preloadKey) { return 0 }
+        return defaultPreloadCount
+    }
 
     static func clampCrossfade(_ seconds: Double) -> Double {
         guard seconds.isFinite else { return 0 }
@@ -370,7 +381,7 @@ struct PlaybackQueueState<Item: Codable> {
     /// Returns up to `limit` deduplicated upcoming items for preloading, preserving playback order.
     /// Duplicate audio resources on the same server are collapsed into one preload while all entries remain in the queue UI.
     func upcomingPreloadItems(
-        limit: Int = PlaybackSettings.preloadCount,
+        limit: Int = PlaybackSettings.defaultPreloadCount,
         sleepTimer: SleepTimerOption = .off,
         resourceKey: (Item) -> String
     ) -> [Item] {
@@ -1125,7 +1136,7 @@ enum QueuePlanner {
         history: [Int],
         position: Int,
         remaining: inout [Int],
-        minimum: Int = PlaybackSettings.preloadCount
+        minimum: Int = PlaybackSettings.defaultPreloadCount
     ) {
         guard queueCount > 0 else { return }
         guard repeatMode == .all else {
@@ -1204,7 +1215,7 @@ enum QueuePlanner {
         history: [Int],
         position: Int,
         remaining: [Int],
-        limit: Int = PlaybackSettings.preloadCount
+        limit: Int = PlaybackSettings.defaultPreloadCount
     ) -> [Int] {
         guard limit > 0, queueCount > 0, (0..<queueCount).contains(currentIndex) else { return [] }
         var result: [Int] = []

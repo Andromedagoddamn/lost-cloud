@@ -484,6 +484,28 @@ private func testDuplicateEntriesIndependentEditingAndJump() {
     check(hist.manualQueue.map(\.item) == [x], "Stepping back over X restores X to front of Up Next")
 }
 
+private func testPreloadCount() {
+    let suite = "PreloadTest." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func saved() -> Int { PlaybackSettings.savedPreloadCount(in: defaults) }
+    check(saved() == 3, "Default preload count")
+    defaults.set(false, forKey: PlaybackSettings.preloadKey)
+    check(saved() == 0, "Legacy disabled")
+    defaults.set(true, forKey: PlaybackSettings.preloadKey)
+    check(saved() == 3, "Legacy enabled")
+    var state = PlaybackQueueState<TestTrack>()
+    let items = (0...20).map { TestTrack(id: String($0), title: String($0)) }
+    state.setQueue(items: items, startIndex: 0, shuffle: false, repeatMode: .off)
+    for count in -1...16 {
+        defaults.set(count, forKey: PlaybackSettings.preloadCountKey)
+        let expected = min(15, max(count, 0))
+        check(saved() == expected, "Persisted count and bounds")
+        let upcoming = state.upcomingPreloadItems(limit: saved(), resourceKey: \.id)
+        check(upcoming == Array(items.dropFirst().prefix(expected)), "Preload window and order")
+    }
+}
+
 private func testPreloadDeduplication() {
     let a = TestTrack(id: "A", title: "A")
     let x = TestTrack(id: "X", title: "X")
@@ -809,6 +831,7 @@ struct PlaybackPlannerTestsMain {
         testManualPlayNextOrderAndClear()
         testAutoAndManualTransitionsAllModes()
         testDuplicateEntriesIndependentEditingAndJump()
+        testPreloadCount()
         testPreloadDeduplication()
         testPersistenceV2DuplicatesVersionMismatchAndLegacyMigration()
         testSleepTimerAndPhaseContract()
