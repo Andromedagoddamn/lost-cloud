@@ -88,6 +88,11 @@ struct SettingsScreen: View {
                 }
             }
 
+            if let status = store.status {
+                SoundCloudSettings(store: store, status: status)
+                    .id(store.serverURL)
+            }
+
             TransitionControl(player: player)
 
             Section {
@@ -353,6 +358,110 @@ private struct ExtrasHistoryTracks: View {
         } catch {
             guard server == store.serverURL, !Task.isCancelled else { return }
             self.error = "Не удалось загрузить треки: \(extrasError(error))"
+        }
+    }
+}
+
+@MainActor
+private struct SoundCloudSettings: View {
+    @ObservedObject var store: LibraryStore
+    let status: ServerStatus
+    @State private var profile = ""
+    @State private var pendingLogin = false
+    @State private var busy = false
+    @State private var confirmDisconnect = false
+    @State private var failure: String?
+    @Environment(\.openURL) private var openURL
+
+    private struct Reply: Decodable {}
+    private var connected: Bool { status.soundcloudAuth == "connected" }
+    private var expired: Bool { status.soundcloudAuth == "expired" }
+    private var address: String { profile.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Section {
+            if status.soundcloudAuth != nil {
+                HStack {
+                    Circle().fill(connected ? Color.green : expired ? Color.orange : Color.gray)
+                        .frame(width: 9, height: 9).accessibilityHidden(true)
+                    Text(connected ? "Подключён" : expired ? "Сессия истекла" : "Публичный доступ")
+                    Spacer()
+                    if connected, let name = status.soundcloudUsername {
+                        Text(name).foregroundColor(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            TextField("https://soundcloud.com/username", text: $profile)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Профиль SoundCloud")
+            if address != status.profileURL {
+                Button("Сохранить профиль") { perform("/api/settings", profileURL: address) }
+                    .disabled(address.isEmpty || status.syncRunning)
+            }
+            if status.soundcloudConfigured == true && !connected {
+                Button {
+                    failure = nil
+                    pendingLogin = true
+                    openURL(store.url("/api/soundcloud/connect")) { opened in
+                        if !opened {
+                            pendingLogin = false
+                            failure = "Не удалось открыть браузер."
+                        }
+                    }
+                } label: {
+                    Label(expired ? "Войти повторно" : "Войти в SoundCloud", systemImage: "safari")
+                }
+            }
+            if connected || expired {
+                Button("Обновить сессию") { perform("/api/soundcloud/refresh-session") }
+                Button("Отключить аккаунт", role: .destructive) { confirmDisconnect = true }
+                    .confirmationDialog("Отключить SoundCloud на этом сервере для всех устройств?",
+                                        isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                        Button("Отключить", role: .destructive) { perform("/api/soundcloud/disconnect") }
+                    }
+            }
+            if busy { ProgressView() }
+            if let failure = failure { Text(failure).foregroundColor(.red) }
+        } header: {
+            Text("SoundCloud")
+        } footer: {
+            if status.soundcloudConfigured == true && !connected {
+                Text("В браузере выберите Google, если SoundCloud предложит этот способ. После входа вернитесь в приложение.")
+            } else if !connected {
+                Text("Для публичных лайков достаточно ссылки на профиль. Вход в SoundCloud настраивается на сервере.")
+            }
+        }
+        .disabled(busy)
+        .onAppear { profile = status.profileURL }
+        .onChange(of: status.profileURL) { profile = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            guard pendingLogin else { return }
+            pendingLogin = false
+            perform(nil)
+        }
+    }
+
+    private func perform(_ path: String?, profileURL: String? = nil) {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        let server = store.serverURL
+        Task {
+            defer { busy = false }
+            guard server == store.serverURL else { return }
+            do {
+                if let path = path {
+                    let body = try profileURL.map { try JSONEncoder().encode(["profile_url": $0]) }
+                    let _: Reply = try await store.request(path, method: body == nil ? "POST" : "PUT", body: body)
+                }
+            } catch {
+                failure = extrasError(error)
+            }
+            guard server == store.serverURL else { return }
+            if !(await store.refresh()), failure == nil { failure = store.errorMessage }
+            if profileURL != nil && failure == nil { profile = store.status?.profileURL ?? profile }
         }
     }
 }

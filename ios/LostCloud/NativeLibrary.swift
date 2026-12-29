@@ -347,6 +347,7 @@ struct LibraryScreen: View {
 
     // Sheets & station
     @State private var showHistory = false
+    @State private var showRecommendations = false
     @State private var showKaraoke = false
     @State private var showEqualizer = false
     @State private var artistTrack: Track?
@@ -1013,6 +1014,10 @@ struct LibraryScreen: View {
                 leadingMenu: { libraryActionsMenu },
                 trailingMenu: { librarySortMenu }
             ))
+            .sheet(isPresented: $showRecommendations) {
+                RecommendationsScreen(library: library, player: player)
+                    .id(library.serverURL)
+            }
             .sheet(isPresented: $showHistory) { NavigationView { HistoryScreen(store: library) }.navigationViewStyle(.stack) }
             .sheet(isPresented: $showKaraoke) { NavigationView { KaraokeScreen() }.navigationViewStyle(.stack) }
             .sheet(isPresented: $showEqualizer) { NavigationView { EqualizerScreen(player: player, library: library) }.navigationViewStyle(.stack) }
@@ -1269,6 +1274,9 @@ struct LibraryScreen: View {
             }
             .disabled(displayed.isEmpty)
             Divider()
+            Button { showRecommendations = true } label: {
+                Label("Для вас", systemImage: "sparkles")
+            }
             Button { triggerSync() } label: {
                 Label("Синхронизировать", systemImage: "arrow.triangle.2.circlepath")
             }

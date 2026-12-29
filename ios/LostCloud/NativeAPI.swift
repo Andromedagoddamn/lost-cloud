@@ -3,6 +3,9 @@ import Foundation
 
 struct ServerStatus: Codable {
     var connected: Bool
+    var soundcloudAuth: String?
+    var soundcloudConfigured: Bool?
+    var soundcloudUsername: String?
     var canLike: Bool
     var likesRevision: String?
     var profileURL: String
@@ -15,6 +18,9 @@ struct ServerStatus: Codable {
 
     enum CodingKeys: String, CodingKey {
         case connected, error
+        case soundcloudAuth = "soundcloud_auth"
+        case soundcloudConfigured = "soundcloud_configured"
+        case soundcloudUsername = "soundcloud_username"
         case canLike = "can_like"
         case likesRevision = "likes_revision"
         case profileURL = "profile_url"
@@ -28,6 +34,9 @@ struct ServerStatus: Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         connected = try container.decodeIfPresent(Bool.self, forKey: .connected) ?? false
+        soundcloudAuth = try container.decodeIfPresent(String.self, forKey: .soundcloudAuth)
+        soundcloudConfigured = try container.decodeIfPresent(Bool.self, forKey: .soundcloudConfigured)
+        soundcloudUsername = try container.decodeIfPresent(String.self, forKey: .soundcloudUsername)
         canLike = try container.decodeIfPresent(Bool.self, forKey: .canLike) ?? false
         likesRevision = try container.decodeIfPresent(String.self, forKey: .likesRevision)
         profileURL = try container.decodeIfPresent(String.self, forKey: .profileURL) ?? ""
@@ -111,6 +120,12 @@ enum ArchiveState: Equatable {
 
 @MainActor
 final class LibraryStore: ObservableObject {
+    private static let privateLibrarySession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        return URLSession(configuration: config)
+    }()
     private static let addressKey = "lostcloud.serverAddress"
     private static let defaultServer = URL(string: "http://127.0.0.1:8765/")!
 
@@ -231,12 +246,16 @@ final class LibraryStore: ObservableObject {
         }
         var request = URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
+        if path.hasPrefix("/api/soundcloud/") && method == "POST" {
+            request.setValue("1", forHTTPHeaderField: "X-LostCloud")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body = body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(
+        let session = path == "/api/soundcloud/library" ? Self.privateLibrarySession : URLSession.shared
+        let (data, response) = try await session.data(
             for: request, delegate: NativeRedirectDelegate(origin: origin)
         )
         try Task.checkCancellation()

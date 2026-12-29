@@ -1251,3 +1251,148 @@ struct ArtistScreen: View {
         }
     }
 }
+
+private struct LocalSelections: Decodable {
+    struct Collection: Decodable {
+        let title: String
+        let tracks: [Track]
+    }
+    let items: [Collection]
+}
+
+private struct CloudLibrary: Decodable {
+    struct Entry: Decodable {
+        let title: String
+        let url: String
+
+        var destination: URL? {
+            guard let link = URL(string: url), link.scheme == "https",
+                  let host = link.host?.lowercased(),
+                  host == "soundcloud.com" || host.hasSuffix(".soundcloud.com"),
+                  link.user == nil, link.password == nil, link.port == nil else { return nil }
+            return link
+        }
+    }
+
+    struct Collection: Decodable {
+        let title: String
+        let entries: [Entry]
+    }
+    let items: [Collection]
+}
+
+@MainActor
+struct RecommendationsScreen: View {
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var player: PlayerStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var selections: [LocalSelections.Collection] = []
+    @State private var localFailure: String?
+    @State private var loading = true
+
+    var body: some View {
+        NavigationView {
+            List {
+                if library.status?.soundcloudAuth == "connected" {
+                    SoundCloudCollections(library: library)
+                        .id(library.status?.soundcloudUsername)
+                } else if library.status?.soundcloudAuth == "expired" {
+                    Section(header: Text("SoundCloud")) {
+                        Text("Сессия истекла. Войдите снова в настройках.")
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if loading {
+                    ProgressView("Загрузка подборок…")
+                } else if let failure = localFailure {
+                    Text(failure).foregroundColor(.secondary)
+                } else if selections.isEmpty {
+                    Text("Слушайте музыку из медиатеки, чтобы здесь появились подборки.")
+                        .foregroundColor(.secondary)
+                }
+                ForEach(selections.indices, id: \.self) { index in
+                    let selection = selections[index]
+                    Section(header: Text(selection.title)) {
+                        ForEach(selection.tracks) { track in
+                            DiscoveryTrackRow(track: track, queue: selection.tracks,
+                                              library: library, player: player, showArchiveButton: false)
+                        }
+                    }
+                }
+            }
+            .screenCanvas()
+            .navigationTitle("Для вас")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
+            }
+            .task { await load() }
+            .refreshable { await load() }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func load() async {
+        let server = library.serverURL
+        defer { loading = false }
+        do {
+            let response: LocalSelections = try await library.request("/api/recommendations")
+            guard server == library.serverURL, !Task.isCancelled else { return }
+            selections = response.items.filter { !$0.tracks.isEmpty }
+            localFailure = nil
+        } catch {
+            if !Task.isCancelled { localFailure = "Подборки медиатеки недоступны. Потяните вниз для повтора." }
+        }
+    }
+}
+
+@MainActor
+private struct SoundCloudCollections: View {
+    @ObservedObject var library: LibraryStore
+    @State private var collections: [CloudLibrary.Collection] = []
+    @State private var failed = false
+    @State private var loading = true
+
+    var body: some View {
+        Section(header: Text("SoundCloud")) {
+            if loading {
+                ProgressView("Загрузка библиотеки…")
+            } else if failed {
+                Button("Повторить загрузку SoundCloud") { Task { await load() } }
+            } else if collections.isEmpty {
+                Text("Нет доступных подборок SoundCloud").foregroundColor(.secondary)
+            }
+            ForEach(collections.indices, id: \.self) { index in
+                let collection = collections[index]
+                DisclosureGroup(collection.title) {
+                    ForEach(collection.entries.indices, id: \.self) { row in
+                        let entry = collection.entries[row]
+                        if let url = entry.destination {
+                            Link(destination: url) {
+                                Label(entry.title, systemImage: "arrow.up.right.square")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        let server = library.serverURL
+        loading = true
+        defer { loading = false }
+        do {
+            let response: CloudLibrary = try await library.request("/api/soundcloud/library")
+            guard server == library.serverURL, !Task.isCancelled else { return }
+            collections = response.items.filter { $0.entries.contains { $0.destination != nil } }
+            failed = false
+        } catch NativeAPIError.server(statusCode: 401, message: _) {
+            guard server == library.serverURL, !Task.isCancelled else { return }
+            failed = true
+            _ = await library.refresh()
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+}
