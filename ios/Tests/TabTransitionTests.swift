@@ -14,6 +14,18 @@ struct TabTransitionTests {
                     }
                     let reverse = TabSlide(from: to, to: from, rightToLeft: rtl, reduceMotion: false)!
                     let slide = motion!
+                    precondition(slide.duration <= 0.24)
+                    precondition(TabSlide.progress(at: 0) == 0 && TabSlide.progress(at: 1) == 1)
+                    for hz in [60, 120] {
+                        let frames = CGFloat(hz) * CGFloat(slide.duration)
+                        precondition(TabSlide.progress(at: 1 / frames) > 0.06)
+                        var previous: CGFloat = 0
+                        for tick in 1...Int(ceil(frames)) {
+                            let p = TabSlide.progress(at: CGFloat(tick) / frames)
+                            precondition(p > previous && p <= 1)
+                            previous = p
+                        }
+                    }
                     precondition(slide.style == (to == 3 ? .openSettings : from == 3 ? .closeSettings : .prism))
                     for width: CGFloat in [320, 393, 430, 852, 1024, 1366] {
                         precondition(slide.poses(at: 0, width: width).outgoing == TabSlide.Pose())

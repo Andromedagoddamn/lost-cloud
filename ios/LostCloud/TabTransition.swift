@@ -3,7 +3,13 @@ import Foundation
 struct TabSlide {
     enum Style { case prism, openSettings, closeSettings }
     let style: Style
-    var duration: Double { style == .prism ? 0.34 : 0.39 }
+    var duration: Double { style == .prism ? 0.20 : 0.24 }
+
+    // Start moving on the first frame. Keep timing separate from the reversible path.
+    static func progress(at time: CGFloat) -> CGFloat {
+        let remaining = 1 - min(1, max(0, time))
+        return 1 - remaining * remaining
+    }
     private let direction: CGFloat
 
     init?(from: Int, to: Int, rightToLeft: Bool, reduceMotion: Bool) {
@@ -22,8 +28,7 @@ struct TabSlide {
     }
 
     func poses(at phase: CGFloat, width: CGFloat) -> (outgoing: Pose, incoming: Pose, fringe: CGFloat) {
-        let t = min(1, max(0, phase))
-        let p = t * t * (3 - 2 * t)
+        let p = min(1, max(0, phase))
         let peak = 4 * p * (1 - p)
         if style == .prism {
             let a = Pose(x: -direction * width * p, sx: 1 - 0.064 * peak, sy: 1 - 0.016 * peak)
@@ -162,43 +167,25 @@ private final class TabAnimator: NSObject, UIViewControllerAnimatedTransitioning
         slide.duration
     }
 
-    // One static colour split for the departing page. Only opacity and transforms
-    // change during playback, so no frame-by-frame screen capture is required.
-    private func prismOverlay(for page: UIView, distance: CGFloat) -> UIImageView? {
-        let bounds = page.bounds
-        guard !bounds.isEmpty else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(2, 960 / max(bounds.width, bounds.height))
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
-        let rect = CGRect(origin: .zero, size: bounds.size)
-        var captured = false
-        let image = renderer.image { _ in
-            captured = page.drawHierarchy(in: rect, afterScreenUpdates: false)
-        }
-        guard captured else { return nil }
-        let split = renderer.image { context in
-            let cg = context.cgContext
-            cg.setFillColor(UIColor.black.cgColor)
-            cg.fill(rect)
-            for (color, dx) in [(UIColor.red, distance), (UIColor.cyan, -distance)] {
-                cg.saveGState()
-                cg.setBlendMode(.screen)
-                cg.beginTransparencyLayer(auxiliaryInfo: nil)
-                image.draw(in: rect.offsetBy(dx: dx, dy: 0))
-                cg.setFillColor(color.cgColor)
-                cg.setBlendMode(.multiply)
-                cg.fill(rect)
-                cg.endTransparencyLayer()
-                cg.restoreGState()
-            }
-        }
-        let overlay = UIImageView(image: split)
-        overlay.frame = bounds
-        overlay.alpha = 0
-        overlay.isUserInteractionEnabled = false
-        page.addSubview(overlay)
-        return overlay
+    // Two narrow spectral edges travel with the live pages. Do not rasterize
+    // either view hierarchy or allocate full-screen bitmaps on the tap path.
+    private func prismEdge(on page: UIView, right: Bool) -> UIView {
+        let width: CGFloat = 12
+        let edge = UIView(frame: CGRect(x: right ? page.bounds.maxX - width : page.bounds.minX,
+                                        y: page.bounds.minY, width: width, height: page.bounds.height))
+        edge.isUserInteractionEnabled = false
+        let tint = right ? UIColor.systemCyan : UIColor.systemPink
+        let gradient = CAGradientLayer()
+        gradient.frame = edge.bounds
+        gradient.startPoint = CGPoint(x: right ? 1 : 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: right ? 0 : 1, y: 0.5)
+        gradient.colors = [tint.cgColor, tint.withAlphaComponent(0.25).cgColor,
+                           tint.withAlphaComponent(0).cgColor]
+        gradient.locations = [0, 0.14, 1]
+        edge.layer.addSublayer(gradient)
+        edge.alpha = 0
+        page.addSubview(edge)
+        return edge
     }
 
     func animateTransition(using context: UIViewControllerContextTransitioning) {
@@ -212,14 +199,14 @@ private final class TabAnimator: NSObject, UIViewControllerAnimatedTransitioning
         owner?.beginSlide()
         let slide = self.slide
         let fringe = slide.poses(at: 0.5, width: width).fringe
-        let overlay = fringe == 0 ? nil : prismOverlay(for: outgoing, distance: 1.65 * fringe)
         incoming.frame = context.finalFrame(for: destination)
         if slide.style == .closeSettings {
             container.insertSubview(incoming, belowSubview: outgoing)
         } else {
             container.addSubview(incoming)
         }
-        incoming.layoutIfNeeded()
+        let edges = fringe == 0 ? [] : [prismEdge(on: outgoing, right: fringe > 0),
+                                         prismEdge(on: incoming, right: fringe < 0)]
         let sheet = slide.style == .openSettings ? incoming : outgoing
         let oldRadius = sheet.layer.cornerRadius
         let oldClip = sheet.clipsToBounds
@@ -231,22 +218,26 @@ private final class TabAnimator: NSObject, UIViewControllerAnimatedTransitioning
                     .rotated(by: pose.angle).scaledBy(x: pose.sx, y: pose.sy)
                 page.alpha = pose.opacity
             }
-            overlay?.alpha = 0.52 * abs(frame.fringe)
+            for edge in edges { edge.alpha = 0.46 * abs(frame.fringe) }
             if slide.style != .prism {
                 sheet.layer.cornerRadius = oldRadius + frame.outgoing.radius + frame.incoming.radius
             }
         }
         apply(0)
         for effect in effects { effect.phase = 1 }
-        UIView.animateKeyframes(withDuration: slide.duration, delay: 0, options: [.calculationModeLinear]) {
-            for step in 1...20 {
-                UIView.addKeyframe(withRelativeStartTime: Double(step - 1) / 20, relativeDuration: 0.05) {
-                    apply(CGFloat(step) / 20)
+        let steps = 10
+        let linear = UIView.KeyframeAnimationOptions(rawValue: UIView.AnimationOptions.curveLinear.rawValue)
+        UIView.animateKeyframes(withDuration: slide.duration, delay: 0,
+                                options: [linear, .calculationModeLinear, .allowUserInteraction]) {
+            for step in 1...steps {
+                UIView.addKeyframe(withRelativeStartTime: Double(step - 1) / Double(steps),
+                                   relativeDuration: 1 / Double(steps)) {
+                    apply(TabSlide.progress(at: CGFloat(step) / CGFloat(steps)))
                 }
             }
         } completion: { [weak owner] _ in
             let completed = !context.transitionWasCancelled
-            overlay?.removeFromSuperview()
+            for edge in edges { edge.removeFromSuperview() }
             (completed ? outgoing : incoming).removeFromSuperview()
             sheet.layer.cornerRadius = oldRadius
             sheet.clipsToBounds = oldClip
