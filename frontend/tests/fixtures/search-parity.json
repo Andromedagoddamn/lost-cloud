@@ -1,0 +1,32 @@
+{
+  "tracks": [
+    { "id": "1", "title": "Sky", "artist": "Playboi Carti" },
+    { "id": "2", "title": "Hello", "artist": "Adele" },
+    { "id": "3", "title": "Моя любовь", "artist": "Тест" },
+    { "id": "4", "title": "✧ Night—Drive ✧", "artist": "Sample" },
+    { "id": "5", "title": "Café del Mar", "artist": "José" },
+    { "id": "6", "title": "Гармония + зерокола", "artist": "тик ток тренды" },
+    { "id": "7", "title": "東京", "artist": "星" }
+  ],
+  "cases": [
+    { "name": "typo", "query": "palyboi carti", "expectFirstId": "1" },
+    { "name": "reordered multi-word AND", "query": "carti sky", "expectFirstId": "1" },
+    { "name": "Cyrillic to Latin transliteration", "query": "плейбой карти", "expectFirstId": "1" },
+    { "name": "keyboard layout flip ru->en", "query": "руддщ", "expectFirstId": "2" },
+    { "name": "uppercase Cyrillic case folding", "query": "МОЯ ЛЮБОВЬ", "expectFirstId": "3" },
+    { "name": "punctuation stripped multi-word", "query": "night drive", "expectFirstId": "4" },
+    { "name": "diacritics folded ASCII query", "query": "cafe jose", "expectFirstId": "5" },
+    { "name": "diacritics preserved query", "query": "Café José", "expectFirstId": "5" },
+    { "name": "keyboard layout flip en->ru", "query": "uhfvjybz", "expectFirstId": "6" },
+    { "name": "Latin to Cyrillic transliteration", "query": "garmoniya", "expectFirstId": "6" },
+    { "name": "transliteration with typo", "query": "garminia", "expectFirstId": "6" },
+    { "name": "literal symbol query", "query": "✧", "expectIds": ["4"] },
+    { "name": "literal em-dash query", "query": "—", "expectIds": ["4"] },
+    { "name": "non-Latin CJK match", "query": "東京", "expectIds": ["7"] },
+    { "name": "non-Latin CJK unmatched", "query": "京都", "expectIds": [] },
+    { "name": "empty query returns all", "query": "", "expectAll": true },
+    { "name": "whitespace query returns all", "query": "   ", "expectAll": true },
+    { "name": "non-matching query returns empty", "query": "zzzzqqqq", "expectIds": [] },
+    { "name": "single-character query matches", "query": "a", "expectNonEmpty": true }
+  ]
+}

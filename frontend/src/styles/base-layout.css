@@ -153,9 +153,6 @@
     grid-template-columns: 18px 42px minmax(0, 1fr);
     gap: 8px;
   }
-  .track-state {
-    display: none;
-  }
   .track-row {
     gap: 8px;
   }
@@ -191,9 +188,6 @@
   }
   .heading h1 {
     font-size: 25px;
-  }
-  .play-all {
-    padding: 10px;
   }
   .mobile-nav button {
     font-size: 11px;

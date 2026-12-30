@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -41,7 +42,7 @@ class ArtistSearchProvider:
                 "followers_count": 20,
             },
         ]
-        return items[offset:offset + limit], offset == 0
+        return items[offset : offset + limit], offset == 0
 
     @classmethod
     def artist_tracks_by_id(cls, artist_id, token):
@@ -276,6 +277,7 @@ def test_provider_normalizes_artist_search_and_artist_tracks_by_id(monkeypatch):
                 }
             raise AssertionError(f"Unexpected URL: {url}")
 
+    monkeypatch.setattr(provider, "public_api", lambda *a, **kw: Mock(status_code=401))
     monkeypatch.setattr(provider, "SoundcloudUserIE", IE)
 
     artists, has_next = provider.search_artists("artist", 2, 10)

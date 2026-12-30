@@ -137,3 +137,93 @@
   justify-content: flex-end;
   gap: 9px;
 }
+.settings-dialog {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  min-width: 0;
+}
+.sc-account {
+  margin: 12px 0 16px;
+  padding: 14px;
+  border-radius: 8px;
+  background: #191919;
+  overflow-wrap: anywhere;
+}
+.sc-account strong::before {
+  content: '';
+  display: inline-block;
+  margin-right: 8px;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: #999;
+}
+.sc-account [data-auth='connected']::before {
+  background: #69d29c;
+}
+.sc-account [data-auth='expired']::before {
+  background: #ffb456;
+}
+.sc-account p {
+  margin: 6px 0 0;
+}
+.sc-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sc-actions .secondary {
+  margin-top: 10px;
+  text-decoration: none;
+}
+.sc-expired {
+  margin-bottom: 10px;
+  color: #ffb456;
+  white-space: normal;
+}
+.local-mixes {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 5px;
+  margin: 0 -5px 10px;
+  white-space: nowrap;
+}
+.local-mixes button {
+  border-radius: 30px;
+  padding: 9px 13px;
+}
+.local-mixes svg {
+  color: #ff804d;
+}
+.local-mixes button span {
+  color: #aaa;
+}
+.sc-library {
+  color: inherit;
+  white-space: normal;
+  max-height: 80dvh;
+  overflow-y: auto;
+}
+.sc-library::backdrop {
+  background: #000b;
+}
+.sc-library a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  color: #ddd;
+  border-top: 1px solid #383838;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.sc-library a:hover {
+  color: #ff804d;
+}
+.sc-library a svg {
+  flex-shrink: 0;
+}

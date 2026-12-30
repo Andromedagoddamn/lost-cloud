@@ -84,3 +84,156 @@ def test_provider_uses_dates_from_the_current_page(monkeypatch):
     extractor._call_api("page2")
     (second,) = extractor._entries("url", "likes")
     assert second["liked_at"] is None and second["released_at"] is None
+
+
+def test_sync_skips_unchanged_archive_and_release_updates(tmp_path):
+    from backend.sync import ARCHIVE_TRACK, archive_values
+
+    archive = Archive(tmp_path)
+    track = {
+        **like("1", 10),
+        "title": "Title",
+        "artist": "Artist",
+        "permalink_url": "https://soundcloud.com/a/test",
+        "released_at": 123,
+    }
+    with archive.connect() as con:
+        con.execute(ARCHIVE_TRACK, archive_values("1", track, "unknown"))
+        save_likes_order(con, [track])
+    with archive.connect() as observer:
+        version = observer.execute("PRAGMA data_version").fetchone()[0]
+        with archive.connect() as con:
+            con.execute(ARCHIVE_TRACK, archive_values("1", track, "unknown"))
+            save_likes_order(con, [track])
+            assert con.total_changes == 0
+        assert observer.execute("PRAGMA data_version").fetchone()[0] == version
+
+    with archive.connect() as con:
+
+        def update(item, status="unknown"):
+            return con.execute(ARCHIVE_TRACK, archive_values("1", item, status)).rowcount
+
+        assert update({**track, "duration": 12}) == 1
+        assert update({**track, "artwork_source": "cover"}) == 1
+        assert update({**track, "artist": "Неизвестный исполнитель"}) == 0
+        assert update(track, "available") == 1
+        assert update(track, "available") == 0
+        con.execute("UPDATE tracks SET local_only=1")
+        assert update(track, "available") == 1
+        row = con.execute(
+            "SELECT artist, duration, artwork_source, availability, local_only, released_at FROM tracks"
+        ).fetchone()
+        assert tuple(row) == ("Artist", 12, "cover", "available", 0, 123)
+
+
+def test_sync_statistics_and_history_share_invalidation_and_exclude_orphans(tmp_path):
+    from unittest.mock import patch
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.read_cache import ReadCache
+    from backend.routes.sync import sync_routes
+
+    archive = Archive(tmp_path)
+    reads = ReadCache(archive.db_path)
+    app = FastAPI(lifespan=reads.lifespan)
+    connect = archive.connect
+    with connect() as con:
+        con.execute("INSERT INTO runs (started_at,status) VALUES ('now','running')")
+        con.executemany(
+            """INSERT INTO run_tracks (run_id,track_id,title,artist,status)
+               VALUES (?, ?, 'Title', 'Artist', 'downloaded')""",
+            [(1, "1"), (99, "orphan")],
+        )
+    history = "/api/sync/history?include_tracks=false"
+    statistics = "/api/sync/statistics"
+    with patch.object(archive, "connect", wraps=connect) as opened:
+        app.include_router(sync_routes(archive, None, reads))
+        with TestClient(app) as client:
+            summary = client.get(history).json()
+            stats = client.get(statistics).json()
+            assert summary["items"][0]["new_tracks"] == 1
+            assert stats["outcomes"]["downloaded"] == {"events": 1, "unique_tracks": 1}
+            with connect() as con:
+                add_tracks(con, ["1"])
+            assert client.get(history).json() == summary
+            assert client.get(statistics).json() == stats
+            assert opened.call_count == 2
+
+            with connect() as con:
+                con.execute("UPDATE run_tracks SET status='existing' WHERE run_id=1")
+            assert client.get(history).json()["items"][0]["new_tracks"] == 0
+            stats = client.get(statistics).json()
+            assert stats["outcomes"]["downloaded"]["events"] == 0
+            assert stats["recent_runs"][0]["outcomes"]["existing"] == 1
+            with connect() as con:
+                con.execute("INSERT INTO runs (started_at,status) VALUES ('later','failed')")
+            recent = client.get(statistics).json()["recent_runs"]
+            items = client.get(history).json()["items"]
+            full = client.get("/api/sync/history").json()["items"]
+            assert [run["id"] for run in recent] == [2, 1]
+            for run, brief, detail in zip(recent, items, full, strict=True):
+                assert run["id"] == brief["id"] == detail["id"]
+                assert (
+                    sum(run["outcomes"].values()) == brief["track_count"] == len(detail["tracks"])
+                )
+                assert run["outcomes"]["downloaded"] == brief["new_tracks"] == detail["new_tracks"]
+
+
+def test_pruning_preserves_history_for_unpositioned_tracks_and_every_other_outcome(tmp_path):
+    from backend.likes import historical_order, prune_old_run_tracks
+
+    with Archive(tmp_path).connect() as con:
+        add_tracks(con, ["saved", "legacy-a", "legacy-b"])
+        con.execute("UPDATE tracks SET likes_position=0 WHERE id='saved'")
+        con.executemany(
+            "INSERT INTO runs (started_at,status) VALUES ('now',?)",
+            [(s,) for s in ["completed"] * 12 + ["running", "failed", "interrupted"]],
+        )
+        other = ["downloaded", "failed", "missing", "removed", "unliked", "unknown", "unavailable"]
+        con.executemany(
+            """INSERT INTO run_tracks (run_id,track_id,title,artist,status)
+               VALUES (?,?,'Track','Artist',?)""",
+            [(run, "saved", "existing") for run in range(1, 16)]
+            + [(1, ident, "existing") for ident in ("legacy-b", "legacy-a", "deleted")]
+            + [(2, status, status) for status in other],
+        )
+        add_tracks(con, other)
+        con.execute("UPDATE tracks SET likes_position=1 WHERE id NOT IN ('legacy-a','legacy-b')")
+        legacy = {"legacy-a", "legacy-b"}
+        before = historical_order(con, legacy)
+        assert before == ["legacy-b", "legacy-a"]
+        assert prune_old_run_tracks(con) == 2
+        assert historical_order(con, legacy) == before
+        assert [
+            r[0]
+            for r in con.execute(
+                "SELECT run_id FROM run_tracks WHERE track_id='saved' ORDER BY run_id"
+            )
+        ] == list(range(3, 16))
+        assert {r[0] for r in con.execute("SELECT status FROM run_tracks WHERE run_id=2")} == set(
+            other
+        )
+        assert (
+            con.execute("SELECT count(*) FROM run_tracks WHERE track_id='deleted'").fetchone()[0]
+            == 1
+        )
+        assert prune_old_run_tracks(con) == 0
+
+
+def test_completed_sync_prunes_only_after_order_is_saved(tmp_path):
+    from backend.sync import SyncService
+
+    archive = Archive(tmp_path)
+    with archive.connect() as con:
+        add_tracks(con, ["1"])
+        con.executemany(
+            "INSERT INTO runs (started_at,status) VALUES ('now',?)",
+            [("completed",)] * 10 + [("running",)],
+        )
+        con.execute("INSERT INTO run_tracks VALUES (1,'1','Track','Artist','existing',NULL)")
+    SyncService(archive, None).finish(11, {"1"}, [like("1", 10)], [], None)
+    with archive.connect() as con:
+        assert con.execute("SELECT likes_position FROM tracks").fetchone()[0] == 0
+        assert con.execute("SELECT count(*) FROM run_tracks").fetchone()[0] == 0

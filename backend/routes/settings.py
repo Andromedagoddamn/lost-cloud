@@ -1,7 +1,6 @@
-"""Profile settings and token-preserving updates."""
+"""Public profile settings."""
 
 import re
-from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException
@@ -10,8 +9,6 @@ from pydantic import BaseModel
 
 class Settings(BaseModel):
     profile_url: str
-    oauth_token: Any = None
-    datadome_cookie: Any = None
 
 
 def canonical_profile_url(value):
@@ -47,28 +44,11 @@ def settings_routes(archive, sync):
     @router.put("/api/settings")
     def settings(body: Settings):
         canonical = canonical_profile_url(body.profile_url)
-        if body.oauth_token is not None and not isinstance(body.oauth_token, str):
-            raise HTTPException(400, "Токен должен быть строкой.")
-        if body.datadome_cookie is not None and not isinstance(body.datadome_cookie, str):
-            raise HTTPException(400, "Cookie должен быть строкой.")
         with sync.while_idle("Дождитесь завершения синхронизации перед сменой настроек."):
             with db() as con:
                 con.execute(
                     "INSERT OR REPLACE INTO settings VALUES ('profile_url', ?)", (canonical,)
                 )
-                if body.oauth_token is not None:
-                    con.execute(
-                        "INSERT OR REPLACE INTO settings VALUES ('oauth_token', ?)",
-                        (body.oauth_token.strip(),),
-                    )
-                if body.datadome_cookie is not None:
-                    value = body.datadome_cookie.strip()
-                    if value and not value.startswith("datadome="):
-                        value = "datadome=" + value
-                    con.execute(
-                        "INSERT OR REPLACE INTO settings VALUES ('datadome_cookie', ?)",
-                        (value,),
-                    )
         return {"connected": True, "profile_url": canonical}
 
     return router

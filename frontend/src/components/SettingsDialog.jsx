@@ -1,11 +1,34 @@
-import React, { useState } from 'react';
-import { X } from 'lucide-react';
-import { api } from '../lib/api';
+import React, { useEffect, useState } from 'react';
+import { X, ExternalLink } from 'lucide-react';
+import { api, request } from '../lib/api';
 
-export default function SettingsDialog({ status, closing, onClose, onSaved }) {
-  const [profile, setProfile] = useState(status?.profile_url || '');
+export default function SettingsDialog({ status, loadStatus, closing, onClose, onSaved }) {
+  const [draft, setProfile] = useState(null);
+  const profile = draft ?? status?.profile_url ?? '';
+  const auth = status?.soundcloud_auth;
+  const connected = auth === 'connected';
+  const expired = auth === 'expired';
+  useEffect(() => {
+    window.addEventListener('focus', loadStatus);
+    return () => window.removeEventListener('focus', loadStatus);
+  }, [loadStatus]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  async function updateAccount(action) {
+    setSaving(true);
+    setError('');
+    try {
+      await request('/api/soundcloud/' + action, {
+        method: 'POST',
+        headers: { 'X-LostCloud': '1' },
+      });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      await loadStatus();
+      setSaving(false);
+    }
+  }
   async function save(event) {
     event.preventDefault();
     setError('');
@@ -31,7 +54,7 @@ export default function SettingsDialog({ status, closing, onClose, onSaved }) {
       }}
     >
       <div
-        className="dialog"
+        className="dialog settings-dialog"
         inert={closing ? '' : undefined}
         role="dialog"
         aria-modal="true"
@@ -46,6 +69,60 @@ export default function SettingsDialog({ status, closing, onClose, onSaved }) {
             <X size={18} />
           </button>
         </div>
+        {auth && (
+          <section className="sc-account" aria-label="Аккаунт SoundCloud">
+            <strong role="status" data-auth={auth}>
+              SoundCloud ·{' '}
+              {connected
+                ? status.soundcloud_username || 'Подключён'
+                : expired
+                  ? 'Сессия истекла'
+                  : 'Публичный доступ'}
+            </strong>
+            <p>
+              {connected
+                ? 'Аккаунт подключён на всех устройствах этого сервера.'
+                : status.soundcloud_auth_source === 'desktop'
+                  ? 'Войди в SoundCloud в окне Chromium на сервере и оставь его открытым.'
+                  : status.soundcloud_configured
+                    ? 'Войди на сайте SoundCloud. Там можно выбрать Google, если он доступен.'
+                    : 'Для входа настрой SoundCloud OAuth на сервере. Публичный профиль доступен по ссылке.'}
+            </p>
+            <div className="sc-actions">
+              {!connected && status.soundcloud_configured && (
+                <a
+                  className="secondary"
+                  href="/api/soundcloud/connect"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {expired ? 'Войти снова' : 'Войти в SoundCloud'} <ExternalLink size={14} />
+                </a>
+              )}
+              {connected && (
+                <button
+                  className="secondary"
+                  disabled={saving}
+                  onClick={() => updateAccount('refresh-session')}
+                >
+                  Обновить сессию
+                </button>
+              )}
+              {(connected || expired) && (
+                <button
+                  className="secondary"
+                  disabled={saving}
+                  onClick={() => {
+                    if (window.confirm('Отключить SoundCloud для всех устройств этого сервера?'))
+                      updateAccount('disconnect');
+                  }}
+                >
+                  Отключить
+                </button>
+              )}
+            </div>
+          </section>
+        )}
         <p>Укажи ссылку на свой профиль SoundCloud, чтобы собрать коллекцию Likes.</p>
         <form onSubmit={save}>
           <label>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import AnimatedNumber from './AnimatedNumber';
 import { RefreshCw, Check, Download, Plus } from 'lucide-react';
@@ -6,6 +6,19 @@ import Artwork from './Artwork';
 import CloudscapeVisualizer from './CloudscapeVisualizer';
 import { formatTime } from '../lib/format';
 import { availabilityLabels } from '../lib/availability';
+
+const ActiveTrackElapsed = React.memo(function ActiveTrackElapsed({ clock }) {
+  const seconds = useSyncExternalStore(clock.subscribeSecond, clock.getElapsedSecond);
+  return (
+    <>
+      <AnimatedNumber value={Math.floor(seconds / 60)} />:
+      <AnimatedNumber
+        value={seconds % 60}
+        format={{ minimumIntegerDigits: 2, useGrouping: false }}
+      />
+    </>
+  );
+});
 
 const TrackList = React.memo(function TrackList({
   tracks,
@@ -17,7 +30,7 @@ const TrackList = React.memo(function TrackList({
   recentlyDownloaded,
   jumpRequest,
   playing,
-  elapsed,
+  clock,
   audio,
   audioAnalysis,
   onPlay,
@@ -32,7 +45,7 @@ const TrackList = React.memo(function TrackList({
     count: tracks.length,
     getScrollElement: () => parent.current,
     estimateSize: () => 70,
-    overscan: 32,
+    overscan: 12,
   });
   const [highlight, setHighlight] = useState(null);
   const handledJump = useRef(null);
@@ -167,17 +180,7 @@ const TrackList = React.memo(function TrackList({
                 </span>
               </button>
               <span className="duration">
-                {active ? (
-                  <>
-                    <AnimatedNumber value={Math.floor(elapsed / 60)} />:
-                    <AnimatedNumber
-                      value={Math.floor(elapsed % 60)}
-                      format={{ minimumIntegerDigits: 2, useGrouping: false }}
-                    />
-                  </>
-                ) : (
-                  formatTime(track.duration)
-                )}
+                {active ? <ActiveTrackElapsed clock={clock} /> : formatTime(track.duration)}
               </span>
               {onSaveToLibrary && (
                 <button

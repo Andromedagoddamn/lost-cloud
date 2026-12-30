@@ -287,9 +287,6 @@
   margin-top: 22px !important;
   color: #888 !important;
 }
-.eq-foot svg {
-  color: #83bd91;
-}
 @media (max-width: 700px) {
   .eq-dialog {
     padding: 22px;
@@ -326,17 +323,6 @@
 .eq-band-heading {
   font-size: 11px;
   color: #aaa;
-}
-@media (max-width: 700px) {
-  .eq-bands label > span {
-    font-size: 12px;
-  }
-  .eq-bands strong {
-    font-size: 21px;
-  }
-  .eq-bands strong small {
-    font-size: 11px;
-  }
 }
 .eq-bands label {
   position: relative;

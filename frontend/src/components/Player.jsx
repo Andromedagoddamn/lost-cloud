@@ -2,7 +2,7 @@ import React from 'react';
 import { Pause, Play } from 'lucide-react';
 import Artwork from './Artwork';
 import PlayerTitle from '../PlayerTitle';
-import { formatTime } from '../lib/format';
+import PlayerTimeline from './PlayerTimeline';
 
 export default function Player({
   player,
@@ -12,16 +12,12 @@ export default function Player({
   onReveal,
   onOpenArtist,
 }) {
-  const { current, playing, elapsed, duration, audio, setElapsed, togglePlay } = player;
+  const { current, playing, clock, seek, togglePlay } = player;
   const {
     carousel,
-    gesture,
     suppressSwipeClick,
-    swipeOffset,
-    setSwipeOffset,
     swipeDirection,
     swipePreview,
-    setSwipePreview,
     swipeSettling,
     playerTrack,
     displayQueue,
@@ -29,20 +25,17 @@ export default function Player({
     onPlayerTouchStart,
     onPlayerTouchMove,
     onPlayerTouchEnd,
+    onPlayerTouchCancel,
   } = carouselState;
   return (
     <footer
       ref={carousel}
       className={`player ${swipePreview ? 'is-swiping' : ''} ${swipeSettling ? 'swipe-settling' : ''}`}
-      style={{ '--swipe-offset': `${swipeOffset}px`, '--swipe-entry': `${swipeDirection * 28}px` }}
+      style={{ '--swipe-entry': `${swipeDirection * 28}px` }}
       onTouchStart={onPlayerTouchStart}
       onTouchMove={onPlayerTouchMove}
       onTouchEnd={onPlayerTouchEnd}
-      onTouchCancel={() => {
-        gesture.current = null;
-        setSwipePreview(null);
-        setSwipeOffset(0);
-      }}
+      onTouchCancel={onPlayerTouchCancel}
       onClickCapture={(e) => {
         if (suppressSwipeClick.current) {
           e.preventDefault();
@@ -60,7 +53,7 @@ export default function Player({
               title="Показать в Likes"
               onClick={onReveal}
             >
-              <Artwork track={playerTrack} />
+              <Artwork track={playerTrack} loading="eager" />
             </button>
             <div className="now-text">
               <PlayerTitle title={playerTrack?.title || 'Ничего не играет'} playing={playing} />
@@ -88,25 +81,7 @@ export default function Player({
                 )}
               </button>
             </div>
-            <div className="timeline">
-              <small>{formatTime(elapsed)}</small>
-              <input
-                type="range"
-                min="0"
-                max={duration || 0}
-                step="0.1"
-                value={Math.min(elapsed, duration || 0)}
-                aria-label="Позиция воспроизведения"
-                style={{
-                  '--progress': `${duration > 0 ? Math.min(100, Math.max(0, (elapsed / duration) * 100)) : 0}%`,
-                }}
-                onChange={(e) => {
-                  if (audio.current) audio.current.currentTime = Number(e.target.value);
-                  setElapsed(Number(e.target.value));
-                }}
-              />
-              <small>{formatTime(duration)}</small>
-            </div>
+            <PlayerTimeline clock={clock} onSeek={seek} />
           </div>
           <div className="output">
             <span>{current && offlineIds.has(String(current.id)) ? '✓ На устройстве' : ''}</span>
@@ -122,7 +97,7 @@ export default function Player({
               aria-hidden="true"
             >
               <div className="neighbor-song">
-                <Artwork track={neighbor} />
+                <Artwork track={neighbor} loading="eager" />
                 <div className="now-text">
                   <PlayerTitle title={neighbor?.title || 'Больше треков нет'} />
                   <small>{neighbor?.artist || ''}</small>

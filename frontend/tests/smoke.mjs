@@ -187,6 +187,79 @@ try {
   const expect = async (condition, message) => {
     if (!(await condition)) throw new Error(message);
   };
+  const account = await browser.newPage({ viewport: { width: 390, height: 740 } });
+  let auth = 'public_only';
+  await account.route('**/api/status', (route) =>
+    route.fulfill({
+      json: {
+        connected: true,
+        profile_url: 'https://soundcloud.com/test',
+        total_tracks: 2,
+        soundcloud_auth: auth,
+        soundcloud_configured: true,
+        soundcloud_username: auth === 'connected' ? 'Sample' : null,
+      },
+    }),
+  );
+  await account.route('**/api/tracks/snapshot', (route) =>
+    route.fulfill({ json: { items: tracks.slice(0, 2), total: 2 } }),
+  );
+  await account.route('**/api/recommendations', (route) =>
+    route.fulfill({ json: { items: [{ title: 'Мой микс', tracks: tracks.slice(0, 2) }] } }),
+  );
+  await account.route('**/api/soundcloud/library', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            title: 'Плейлисты',
+            entries: [{ title: 'Мой плейлист', url: 'https://soundcloud.com/test/sets/sample' }],
+          },
+        ],
+      },
+    }),
+  );
+  for (const action of ['refresh-session', 'disconnect']) {
+    await account.route('**/api/soundcloud/' + action, (route) => {
+      if (route.request().method() !== 'POST' || route.request().headers()['x-lostcloud'] !== '1')
+        throw new Error('Invalid SoundCloud action');
+      auth = action === 'disconnect' ? 'public_only' : 'expired';
+      return route.fulfill({ json: {} });
+    });
+  }
+  await account.goto(address);
+  await account.getByRole('button', { name: 'Мой микс' }).click();
+  await account.waitForFunction(() => document.querySelector('audio').currentTime > 0);
+  const settings = account.getByRole('button', { name: 'Настройки' }).first();
+  await settings.click();
+  const connect = account.getByRole('link', { name: 'Войти в SoundCloud' });
+  await expect(
+    (await connect.getAttribute('href')) === '/api/soundcloud/connect',
+    'Missing SoundCloud login',
+  );
+  auth = 'connected';
+  await account.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await account.getByText('SoundCloud · Sample').waitFor();
+  await account.keyboard.press('Escape');
+  await account.getByRole('button', { name: 'Мой SoundCloud' }).click();
+  await account.getByRole('link', { name: 'Мой плейлист' }).waitFor();
+  await account.keyboard.press('Escape');
+  await account.route('**/api/soundcloud/library', (route) => {
+    auth = 'expired';
+    return route.fulfill({ status: 401, json: { detail: 'Подключите SoundCloud заново.' } });
+  });
+  await account.getByRole('button', { name: 'Мой SoundCloud' }).click();
+  await account.getByRole('button', { name: /Сессия SoundCloud истекла/ }).click();
+  await account.getByRole('link', { name: 'Войти снова' }).waitFor();
+  auth = 'connected';
+  await account.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await account.getByText('SoundCloud · Sample').waitFor();
+  await account.getByRole('button', { name: 'Обновить сессию' }).click();
+  await account.getByRole('link', { name: 'Войти снова' }).waitFor();
+  account.once('dialog', (dialog) => dialog.accept());
+  await account.getByRole('button', { name: 'Отключить', exact: true }).click();
+  await connect.waitFor();
+  await account.close();
   await page.goto(address);
   await page.getByText('Здесь будет твоя музыка').waitFor();
   await page.getByRole('button', { name: 'Эквалайзер', exact: true }).first().click();

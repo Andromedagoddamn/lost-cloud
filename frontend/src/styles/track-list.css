@@ -116,14 +116,6 @@
   color: #929292;
   margin-top: 5px;
 }
-.track-state {
-  width: 100px;
-  font-size: 10px;
-  color: #858585;
-}
-.track-state.available {
-  color: #9eafa1;
-}
 .duration {
   width: 32px;
   font-size: 10px;

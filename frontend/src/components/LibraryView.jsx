@@ -1,8 +1,9 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import AnimatedNumber from './AnimatedNumber';
 import { Music2, Download, AlertCircle } from 'lucide-react';
 import SortMenu from './SortMenu';
 import LibraryToolbar from './LibraryToolbar';
+import Recommendations from './Recommendations';
 import HistoryView from './HistoryView';
 import TrackList from './TrackList';
 import { dateTime } from '../lib/format';
@@ -42,7 +43,26 @@ export default function LibraryView({
     recentlyDownloaded,
   } = library;
   const { offline, offlineIds, offlineError, offlineReady, busyId, toggleOffline } = offlineLibrary;
-  const { current, playAt, playing, elapsed, eqEnabled, audio, audioAnalysis } = player;
+  const {
+    current,
+    playAt,
+    playing,
+    clock,
+    eqEnabled,
+    audio,
+    audioAnalysis,
+    togglePlay,
+    startTrack,
+  } = player;
+  const currentId = current?.id;
+  const searchTracks = search.tracks;
+  const playSearchAt = useCallback(
+    (index) => {
+      if (String(currentId) === String(searchTracks[index]?.id)) togglePlay();
+      else startTrack(searchTracks, index);
+    },
+    [currentId, searchTracks, togglePlay, startTrack],
+  );
   const isHistory = view === 'history';
   const isOffline = view === 'offline';
   const isSearch = searchMode === 'soundcloud';
@@ -149,6 +169,23 @@ export default function LibraryView({
               ))}
           </div>
         )}
+        {view === 'library' && !isSearch && !query.trim() && (
+          <>
+            {status?.soundcloud_auth === 'expired' && (
+              <button className="secondary sc-expired" onClick={onOpenSettings}>
+                Сессия SoundCloud истекла · Войти снова
+              </button>
+            )}
+            {status?.soundcloud_auth && (
+              <Recommendations
+                key={status.soundcloud_username}
+                connected={status.soundcloud_auth === 'connected'}
+                libraryIds={libraryIds}
+                onPlay={player.startTrack}
+              />
+            )}
+          </>
+        )}
         {isSearch ? (
           <div className="soundcloud-results">
             {search.error && !search.tracks.length ? (
@@ -173,14 +210,10 @@ export default function LibraryView({
                   downloadingId={null}
                   recentlyDownloaded={recentlyDownloaded}
                   playing={playing}
-                  elapsed={elapsed}
+                  clock={clock}
                   audio={audio}
                   audioAnalysis={audioAnalysis}
-                  onPlay={(index) => {
-                    if (String(current?.id) === String(search.tracks[index]?.id))
-                      player.togglePlay();
-                    else player.startTrack(search.tracks, index);
-                  }}
+                  onPlay={playSearchAt}
                   onDownload={toggleOffline}
                   onScrollNearEnd={search.loadMore}
                 />
@@ -249,7 +282,7 @@ export default function LibraryView({
                 recentlyDownloaded={recentlyDownloaded}
                 jumpRequest={jumpRequest}
                 playing={playing}
-                elapsed={elapsed}
+                clock={clock}
                 audio={audio}
                 audioAnalysis={audioAnalysis}
                 onPlay={playAt}

@@ -10,40 +10,12 @@ import {
   themeForColor,
   variantSeedFor,
 } from '../lib/ascii-cloudscapes';
+import { ENVELOPE_RATE, createEnvelopeLoader } from '../lib/cloudscape/envelope';
 
 const CHARSET_OPTIONS = ['auto', ...Object.keys(CHAR_SETS)];
 const pick = (list, rand) => list[Math.floor(rand() * list.length)];
 
-// The backend's amplitude envelope: 25 samples per second, 8-bit absolute
-// amplitude (the same data the old three-bar beat indicator drew from).
-const ENVELOPE_RATE = 25;
-const envelopeCache = new Map();
-
-function loadEnvelope(trackId) {
-  const key = String(trackId);
-  let entry = envelopeCache.get(key);
-  if (!entry) {
-    entry = fetch(levelsUrl(key))
-      .then((response) => {
-        if (!response.ok) throw new Error(`levels ${response.status}`);
-        return response.arrayBuffer();
-      })
-      .then((buffer) => {
-        const data = new Uint8Array(buffer);
-        if (!data.length) return null;
-        // Normalise against the track's own loud peaks so quiet tracks react too.
-        const sorted = Array.from(data).sort((a, b) => a - b);
-        const peak = Math.max(1, sorted[Math.floor((sorted.length - 1) * 0.98)]);
-        return { data, peak };
-      })
-      .catch(() => {
-        envelopeCache.delete(key);
-        return null;
-      });
-    envelopeCache.set(key, entry);
-  }
-  return entry;
-}
+const envelopeLoader = createEnvelopeLoader({ urlForTrack: levelsUrl });
 
 function hashSeed(value) {
   let h = 2166136261;
@@ -95,13 +67,14 @@ export default function CloudscapeVisualizer({ track, playing, audio, audioAnaly
     engine.setSpeed(settings.speed);
 
     let cancelled = false;
+    let image = null;
     const applyTheme = (key) => {
       if (!cancelled) engine.setTheme(key);
     };
     engine.setTheme('original');
 
     if (trackId && track.artwork_url) {
-      const image = new Image();
+      image = new Image();
       image.onload = () => {
         if (cancelled) return;
         try {
@@ -149,6 +122,10 @@ export default function CloudscapeVisualizer({ track, playing, audio, audioAnaly
 
     return () => {
       cancelled = true;
+      if (image) {
+        image.onload = null;
+        image.onerror = null;
+      }
     };
   }, [trackId, track?.artwork_url, settings]);
 
@@ -158,10 +135,16 @@ export default function CloudscapeVisualizer({ track, playing, audio, audioAnaly
     let cancelled = false;
     let timer;
     const load = async () => {
-      const envelope = await loadEnvelope(trackId);
+      const envelope = await envelopeLoader.load(trackId);
       if (cancelled) return;
-      if (envelope) envelopeRef.current = envelope;
-      else timer = setTimeout(load, 2000);
+      if (envelope) {
+        envelopeRef.current = envelope;
+        return;
+      }
+      const delay = envelopeLoader.nextRetryDelay(trackId);
+      if (delay !== null) {
+        timer = setTimeout(load, delay);
+      }
     };
     load();
     return () => {
@@ -179,22 +162,18 @@ export default function CloudscapeVisualizer({ track, playing, audio, audioAnaly
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let values = null;
     let frame = 0;
-    let lastWidth = 0;
-    let lastHeight = 0;
+    let running = false;
+    let lastWidth = canvas.clientWidth;
+    let lastHeight = canvas.clientHeight;
     // Beat envelope: rises on every loud hit, falls back smoothly in between.
     let beat = 0;
     let average = -1;
 
-    const resizeIfNeeded = () => {
-      if (canvas.clientWidth !== lastWidth || canvas.clientHeight !== lastHeight) {
-        lastWidth = canvas.clientWidth;
-        lastHeight = canvas.clientHeight;
-        engine.resize();
-      }
-    };
+    if (lastWidth > 0 && lastHeight > 0) {
+      engine.resize(lastWidth, lastHeight);
+    }
 
     const draw = () => {
-      resizeIfNeeded();
       let level = 0.6;
       let amplitude = null;
       const analyser = audioAnalysis?.current?.analyser;
@@ -244,17 +223,72 @@ export default function CloudscapeVisualizer({ track, playing, audio, audioAnaly
       engine.render(playing ? level : Math.max(level, 0.4), tempo);
     };
 
+    const handleResize = (width, height) => {
+      const w = Math.round(width);
+      const h = Math.round(height);
+      if (w > 0 && h > 0 && (w !== lastWidth || h !== lastHeight)) {
+        lastWidth = w;
+        lastHeight = h;
+        engine.resize(w, h);
+        if (reduced) draw();
+      }
+    };
+
+    let observer = null;
+    let onWindowResize = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        handleResize(entry.contentRect.width, entry.contentRect.height);
+      });
+      observer.observe(canvas);
+    } else {
+      onWindowResize = () => handleResize(canvas.clientWidth, canvas.clientHeight);
+      window.addEventListener('resize', onWindowResize);
+    }
+
     if (reduced) {
       draw();
-      return undefined;
+      return () => {
+        observer?.disconnect();
+        if (onWindowResize) window.removeEventListener('resize', onWindowResize);
+      };
     }
 
     const step = () => {
+      if (!running) return;
       draw();
       frame = requestAnimationFrame(step);
     };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+
+    const start = () => {
+      if (running || document.visibilityState === 'hidden') return;
+      running = true;
+      frame = requestAnimationFrame(step);
+    };
+
+    const stop = () => {
+      if (!running) return;
+      running = false;
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') stop();
+      else start();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    start();
+
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      observer?.disconnect();
+      if (onWindowResize) window.removeEventListener('resize', onWindowResize);
+    };
   }, [playing, audio, audioAnalysis, trackId]);
 
   return <canvas ref={canvasRef} className="cloudscape-canvas" aria-hidden="true" />;

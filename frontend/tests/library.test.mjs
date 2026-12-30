@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadLibraryTracks } from '../src/lib/api.js';
+import { createDateTimeFormat, dateTime } from '../src/lib/format.js';
 import { selectTracks } from '../src/lib/library.js';
 import { readPreferences } from '../src/lib/preferences.js';
 
@@ -125,5 +126,107 @@ test('preferences tolerate unavailable storage, malformed JSON and null', () => 
   } finally {
     if (previous === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = previous;
+  }
+});
+
+test('dateTime reuses singleton Intl.DateTimeFormat and preserves formatting', () => {
+  const f1 = createDateTimeFormat();
+  const f2 = createDateTimeFormat();
+  assert.equal(f1, f2);
+  assert.equal(dateTime(''), 'ещё не было');
+  assert.equal(dateTime(null), 'ещё не было');
+  assert.equal(dateTime('not-a-date'), 'not-a-date');
+  const iso = '2026-03-15T14:30:00Z';
+  assert.equal(dateTime(iso), f1.format(new Date(iso)));
+  assert.equal(dateTime(iso, null), f1.format(new Date(iso)));
+});
+
+test('timestamp sort caches parsed values and preserves tie-breaking for downloaded and likes', () => {
+  const list = [
+    { id: 'a', downloaded_at: '2026-01-01T00:00:00Z', likes_position: 1, liked_at: '2026-01-02Z' },
+    { id: 'b', downloaded_at: '2026-01-01T00:00:00Z', likes_position: 1, liked_at: '2026-01-05Z' },
+    { id: 'c', downloaded_at: null, added_at: '2026-02-01T00:00:00Z' },
+    { id: 'd', downloaded_at: 'invalid', added_at: '2026-03-01T00:00:00Z' },
+    { id: 'e', downloaded_at: '2026-05-01T00:00:00Z', local_only: true, added_at: '2026-01-10Z' },
+    { id: 'f', downloaded_at: '2026-04-01T00:00:00Z', local_only: true, added_at: '2026-01-20Z' },
+  ];
+  const byDownloaded = select({ tracks: list, searchTracks: () => list, sort: 'downloaded' });
+  assert.deepEqual(ids(byDownloaded), ['e', 'f', 'a', 'b', 'c', 'd']);
+  const byDownloadedAgain = select({ tracks: list, searchTracks: () => list, sort: 'downloaded' });
+  assert.deepEqual(ids(byDownloadedAgain), ['e', 'f', 'a', 'b', 'c', 'd']);
+
+  const byLikes = select({ tracks: list, searchTracks: () => list, sort: 'likes' });
+  assert.deepEqual(ids(byLikes), ['f', 'e', 'b', 'a', 'd', 'c']);
+  const byLikesAgain = select({ tracks: list, searchTracks: () => list, sort: 'likes' });
+  assert.deepEqual(ids(byLikesAgain), ['f', 'e', 'b', 'a', 'd', 'c']);
+
+  // Verify storageFilter === 'all' does not touch offlineIds
+  let touched = false;
+  const guardSet = {
+    has() {
+      touched = true;
+      return false;
+    },
+  };
+  select({ tracks: list, searchTracks: () => list, offlineIds: guardSet, storageFilter: 'all' });
+  assert.equal(touched, false);
+});
+
+test('search worker indexes datasets, transfers Int32Array indices, and handles missing-index', async () => {
+  const posted = [];
+  const prevSelf = globalThis.self;
+  const mockSelf = {
+    postMessage(data, transfer) {
+      posted.push({ data, transfer });
+    },
+    onmessage: null,
+  };
+  globalThis.self = mockSelf;
+  try {
+    await import('../src/workers/search.worker.js');
+    assert.equal(typeof mockSelf.onmessage, 'function');
+
+    // Missing index returns missing-index without throwing
+    mockSelf.onmessage({ data: { type: 'search', requestId: 1, datasetId: 99, query: 'sky' } });
+    assert.deepEqual(posted.pop().data, {
+      type: 'missing-index',
+      requestId: 1,
+      datasetId: 99,
+    });
+
+    // Index dataset 1 and search with typo + transliteration
+    mockSelf.onmessage({
+      data: {
+        type: 'index',
+        datasetId: 1,
+        titles: ['Sky', 'Hello', 'Гармония'],
+        artists: ['Playboi Carti', 'Adele', 'Тест'],
+      },
+    });
+    mockSelf.onmessage({
+      data: { type: 'search', requestId: 2, datasetId: 1, query: 'плейбой карти' },
+    });
+    const reply = posted.pop();
+    assert.equal(reply.data.type, 'result');
+    assert.equal(reply.data.requestId, 2);
+    assert.equal(reply.data.datasetId, 1);
+    assert.ok(reply.data.indices instanceof Int32Array);
+    assert.deepEqual(Array.from(reply.data.indices), [0]);
+    assert.equal(reply.transfer[0], reply.data.indices.buffer);
+
+    // LRU 2-slot eviction: indexing datasets 2 and 3 evicts dataset 1
+    mockSelf.onmessage({
+      data: { type: 'index', datasetId: 2, titles: ['Alpha'], artists: ['One'] },
+    });
+    mockSelf.onmessage({
+      data: { type: 'index', datasetId: 3, titles: ['Beta'], artists: ['Two'] },
+    });
+    mockSelf.onmessage({
+      data: { type: 'search', requestId: 3, datasetId: 1, query: 'sky' },
+    });
+    assert.equal(posted.pop().data.type, 'missing-index');
+  } finally {
+    if (prevSelf === undefined) delete globalThis.self;
+    else globalThis.self = prevSelf;
   }
 });

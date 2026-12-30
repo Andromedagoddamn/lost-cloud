@@ -1,11 +1,26 @@
 """Locate and cache audio and artwork for archived and artist tracks."""
 
+import os
+import tempfile
+from pathlib import Path
 from threading import Lock, Semaphore
 from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 
 from .storage import safe_file
+
+
+def atomic_write(path, content):
+    """Publish complete media bytes in one rename on the destination filesystem."""
+    temporary = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
+    try:
+        with temporary:
+            temporary.write(content)
+        os.replace(temporary.name, path)
+    except BaseException:
+        Path(temporary.name).unlink(missing_ok=True)
+        raise
 
 
 class MediaFiles:
@@ -71,16 +86,12 @@ class MediaFiles:
         with self.archive.connect() as con:
             row = con.execute("SELECT artwork_file FROM tracks WHERE id=?", (track_id,)).fetchone()
             path = safe_file(self.archive.artwork, row["artwork_file"]) if row else None
+            if path is not None:
+                return path
             remote = con.execute(
                 "SELECT artwork_url FROM artist_tracks WHERE id=?", (track_id,)
             ).fetchone()
-        if (
-            path is None
-            and remote
-            and remote["artwork_url"]
-            and track_id.isascii()
-            and track_id.isdigit()
-        ):
+        if remote and remote["artwork_url"] and track_id.isascii() and track_id.isdigit():
             with self.media_lock("artwork", track_id):
                 for ext in ("jpg", "png", "webp"):
                     path = safe_file(self.artist_artwork, f"{track_id}.{ext}")

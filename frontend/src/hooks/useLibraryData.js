@@ -1,15 +1,43 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { request, loadLibraryTracks } from '../lib/api';
 
+function isSameStatus(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const va = a[key];
+    const vb = b[key];
+    if (va !== vb) {
+      if (va && vb && typeof va === 'object' && typeof vb === 'object') {
+        if (JSON.stringify(va) !== JSON.stringify(vb)) return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function useLibraryData(view, deferredQuery, setActionError) {
   const [refresh, setRefresh] = useState(0);
   const previousStatus = useRef(null);
   const [status, setStatus] = useState(null);
   const [serverError, setServerError] = useState('');
   const [downloadingId, setDownloadingId] = useState(null);
+  const syncRunning = Boolean(status?.sync_running);
   useEffect(() => {
+    if (!syncRunning) {
+      setDownloadingId(null);
+      return;
+    }
     let active = true;
-    const poll = () =>
+    let timer = null;
+    const poll = () => {
+      if (document.visibilityState === 'hidden') return;
       fetch('/current-download.json', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
@@ -18,13 +46,29 @@ export function useLibraryData(view, deferredQuery, setActionError) {
         .catch(() => {
           if (active) setDownloadingId(null);
         });
-    poll();
-    const timer = setInterval(poll, 1500);
+    };
+    const start = () => {
+      if (timer !== null) return;
+      poll();
+      timer = setInterval(poll, 1500);
+    };
+    const stop = () => {
+      if (timer === null) return;
+      clearInterval(timer);
+      timer = null;
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') stop();
+      else start();
+    };
+    if (document.visibilityState !== 'hidden') start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       active = false;
-      clearInterval(timer);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [syncRunning]);
   const [tracks, setTracks] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -56,7 +100,7 @@ export function useLibraryData(view, deferredQuery, setActionError) {
     try {
       const next = await request('/api/status');
       if (id !== statusRequest.current) return;
-      setStatus(next);
+      setStatus((previous) => (isSameStatus(previous, next) ? previous : next));
       setServerError('');
       const previous = previousStatus.current;
       if (
@@ -72,13 +116,33 @@ export function useLibraryData(view, deferredQuery, setActionError) {
     } catch {
       if (id !== statusRequest.current) return;
       setServerError('Нет связи с сервером Honor');
-      setStatus((previous) => (previous ? { ...previous, connected: false } : null));
+      setStatus((previous) =>
+        previous && previous.connected !== false ? { ...previous, connected: false } : previous,
+      );
     }
   }, []);
   useEffect(() => {
-    loadStatus();
-    const timer = setInterval(loadStatus, 5000);
-    return () => clearInterval(timer);
+    let timer = null;
+    const start = () => {
+      if (timer !== null) return;
+      loadStatus();
+      timer = setInterval(loadStatus, 5000);
+    };
+    const stop = () => {
+      if (timer === null) return;
+      clearInterval(timer);
+      timer = null;
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') stop();
+      else start();
+    };
+    if (document.visibilityState !== 'hidden') start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [loadStatus]);
   const activeRunId = status?.active_run_id;
   useEffect(() => {

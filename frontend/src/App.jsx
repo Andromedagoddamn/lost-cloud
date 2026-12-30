@@ -1,14 +1,11 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { removeTrackOffline } from './offline';
 import Equalizer from './Equalizer';
-import SettingsDialog from './components/SettingsDialog';
 import { sortOptions } from './components/SortMenu';
 import Sidebar from './components/Sidebar';
 import LibraryView from './components/LibraryView';
 import DeleteTrackDialog from './components/DeleteTrackDialog';
 import Player from './components/Player';
-import ArtistView from './components/ArtistView';
-import StatisticsOverlay from './components/StatisticsOverlay';
 import { api } from './lib/api';
 import { readPreferences } from './lib/preferences';
 import { useModalPresence } from './hooks/useModalPresence';
@@ -20,6 +17,10 @@ import { useOfflineLibrary } from './hooks/useOfflineLibrary';
 import { usePlayer } from './hooks/usePlayer';
 import { usePlayerCarousel } from './hooks/usePlayerCarousel';
 import { PLAYER_PREFERENCES, usePlayerPreferences } from './hooks/usePlayerPreferences';
+
+const ArtistView = lazy(() => import('./components/ArtistView'));
+const SettingsDialog = lazy(() => import('./components/SettingsDialog'));
+const StatisticsOverlay = lazy(() => import('./components/StatisticsOverlay'));
 
 export default function App() {
   useViewportGestures();
@@ -62,29 +63,32 @@ export default function App() {
   const { audio, playback, current, eqEnabled, setEqEnabled, eqGains, setEqGains } = player;
   const carouselState = usePlayerCarousel(player);
   player.onEnded.current = carouselState.advanceAutomatically;
-  usePlayerPreferences({ audio, playback, current, elapsed: player.elapsed, view, query, sort });
+  usePlayerPreferences({ audio, playback, clock: player.clock, current, view, query, sort });
   const libraryIds = useMemo(() => new Set(tracks.map((track) => String(track.id))), [tracks]);
   const [savingId, setSavingId] = useState(null);
-  async function saveToLibrary(track) {
-    const id = String(track.id);
-    if (savingId !== null || libraryIds.has(id)) return;
-    setSavingId(id);
-    setActionError('');
-    try {
-      await api(`/api/library/tracks/${encodeURIComponent(id)}`, 'PUT');
-      setTracks((items) =>
-        items.some((item) => String(item.id) === id)
-          ? items
-          : [{ ...track, downloaded: true, added_at: new Date().toISOString() }, ...items],
-      );
-      setRefresh((n) => n + 1);
-      loadStatus();
-    } catch (err) {
-      setActionError(err.message);
-    } finally {
-      setSavingId(null);
-    }
-  }
+  const saveToLibrary = useCallback(
+    async (track) => {
+      const id = String(track.id);
+      if (savingId !== null || libraryIds.has(id)) return;
+      setSavingId(id);
+      setActionError('');
+      try {
+        await api(`/api/library/tracks/${encodeURIComponent(id)}`, 'PUT');
+        setTracks((items) =>
+          items.some((item) => String(item.id) === id)
+            ? items
+            : [{ ...track, downloaded: true, added_at: new Date().toISOString() }, ...items],
+        );
+        setRefresh((n) => n + 1);
+        loadStatus();
+      } catch (err) {
+        setActionError(err.message);
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [savingId, libraryIds, setTracks, setRefresh, loadStatus],
+  );
   async function confirmDelete() {
     if (!deleteCandidate || deleting) return;
     setDeleting(true);
@@ -136,16 +140,18 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
       {artistTrack ? (
-        <ArtistView
-          key={artistTrack.id}
-          track={artistTrack}
-          player={player}
-          onBack={() => setArtistTrack(null)}
-          onLibraryChanged={() => {
-            setRefresh((n) => n + 1);
-            loadStatus();
-          }}
-        />
+        <Suspense fallback={null}>
+          <ArtistView
+            key={artistTrack.id}
+            track={artistTrack}
+            player={player}
+            onBack={() => setArtistTrack(null)}
+            onLibraryChanged={() => {
+              setRefresh((n) => n + 1);
+              loadStatus();
+            }}
+          />
+        </Suspense>
       ) : (
         <LibraryView
           library={library}
@@ -197,13 +203,15 @@ export default function App() {
       />
       <audio ref={audio} preload="metadata" />
       {statisticsDialog.value && (
-        <StatisticsOverlay
-          closing={statisticsDialog.closing}
-          tracks={tracks}
-          player={player}
-          loading={library.loading}
-          onClose={() => setStatisticsOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <StatisticsOverlay
+            closing={statisticsDialog.closing}
+            tracks={tracks}
+            player={player}
+            loading={library.loading}
+            onClose={() => setStatisticsOpen(false)}
+          />
+        </Suspense>
       )}
       {deleteDialog.value && (
         <DeleteTrackDialog
@@ -226,16 +234,19 @@ export default function App() {
         />
       )}{' '}
       {settingsDialog.value && (
-        <SettingsDialog
-          closing={settingsDialog.closing}
-          status={status}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={() => {
-            setSettingsOpen(false);
-            loadStatus();
-            setRefresh((n) => n + 1);
-          }}
-        />
+        <Suspense fallback={null}>
+          <SettingsDialog
+            closing={settingsDialog.closing}
+            loadStatus={loadStatus}
+            status={status}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={() => {
+              setSettingsOpen(false);
+              loadStatus();
+              setRefresh((n) => n + 1);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -23,7 +23,11 @@ def safe_file(folder, filename):
     if not filename or Path(filename).name != filename:
         return None
     target = (folder / filename).resolve()
-    return target if target.parent == folder.resolve() and target.is_file() else None
+    # A match with the resolved parent already establishes the canonical
+    # directory. Relative paths and symlinked directories still need resolving.
+    if target.parent != folder and target.parent != folder.resolve():
+        return None
+    return target if target.is_file() else None
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,9 @@ def connect_database(path, *, row_factory=None):
     connection = sqlite3.connect(path, timeout=30)
     connection.row_factory = row_factory
     try:
+        # Share file-backed pages across concurrent readers. This is a mapping
+        # limit, not a private page cache reserved for every connection.
+        connection.execute("PRAGMA mmap_size=67108864").fetchone()
         with connection:
             yield connection
     finally:

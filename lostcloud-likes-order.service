@@ -1,0 +1,13 @@
+[Unit]
+Description=LostCloud SoundCloud likes order snapshot
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/projects/lostcloud
+ExecStart=%h/projects/lostcloud/.venv/bin/python %h/projects/lostcloud/likes-order.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

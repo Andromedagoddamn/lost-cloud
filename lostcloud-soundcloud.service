@@ -1,0 +1,9 @@
+[Unit]
+Description=LostCloud SoundCloud desktop connection
+After=graphical-session.target
+
+[Service]
+WorkingDirectory=%h/projects/lostcloud/frontend
+EnvironmentFile=%h/.config/lostcloud/soundcloud.env
+ExecStart=%h/.local/opt/lostcloud-node/bin/node scripts/soundcloud-desktop.mjs
+UMask=0077

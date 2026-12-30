@@ -1,5 +1,8 @@
 import { useEffect } from 'react';
 
+const NATIVE_TOUCH_SELECTOR =
+  'input,textarea,select,[contenteditable="true"],.eq-chart,.track-scroll,.artist-scroll,.history-list,.settings-dialog,.eq-dialog,.dialog,.lc-stats';
+
 export function useViewportGestures() {
   useEffect(() => {
     try {
@@ -7,45 +10,43 @@ export function useViewportGestures() {
     } catch {}
   }, []);
   useEffect(() => {
-    let startY = 0;
+    let blockingMove = false;
     const preventZoom = (event) => event.preventDefault();
-    const start = (event) => {
-      if (event.touches.length > 1) {
-        event.preventDefault();
-        return;
-      }
-      if (event.touches.length === 1) startY = event.touches[0].clientY;
-    };
-    const move = (event) => {
+    const preventOuterBounce = (event) => {
       if (event.touches.length > 1) {
         event.preventDefault();
         return;
       }
       if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
-      if (
-        event.target.closest(
-          'input,textarea,select,[contenteditable="true"],.eq-chart,.track-scroll,.artist-scroll',
-        )
-      )
-        return;
-      const scrollable = event.target.closest(
-        '.track-scroll,.history-list,.eq-dialog,.dialog,.lc-stats',
-      );
-      const dy = event.touches[0].clientY - startY;
-      if (
-        !scrollable ||
-        (dy > 0 && scrollable.scrollTop <= 0) ||
-        (dy < 0 && scrollable.scrollTop + scrollable.clientHeight >= scrollable.scrollHeight - 1)
-      )
-        event.preventDefault();
+      if (event.target.closest(NATIVE_TOUCH_SELECTOR)) return;
+      event.preventDefault();
     };
-    document.addEventListener('touchstart', start, { passive: false });
-    document.addEventListener('touchmove', move, { passive: false });
+    const releaseMove = (event) => {
+      if (!blockingMove || event.touches.length > 0) return;
+      document.removeEventListener('touchmove', preventOuterBounce);
+      blockingMove = false;
+    };
+    const start = (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const shouldBlock =
+        event.touches.length > 1 || !target || !target.closest(NATIVE_TOUCH_SELECTOR);
+      if (shouldBlock && !blockingMove) {
+        document.addEventListener('touchmove', preventOuterBounce, { passive: false });
+        blockingMove = true;
+      }
+    };
+    // Keep document touchstart passive so compositor scrolling inside scrollable
+    // containers is never blocked by the main thread.
+    document.addEventListener('touchstart', start, { passive: true });
+    document.addEventListener('touchend', releaseMove, { passive: true });
+    document.addEventListener('touchcancel', releaseMove, { passive: true });
     const gestures = ['gesturestart', 'gesturechange', 'gestureend'];
     gestures.forEach((name) => document.addEventListener(name, preventZoom, { passive: false }));
     return () => {
       document.removeEventListener('touchstart', start);
-      document.removeEventListener('touchmove', move);
+      document.removeEventListener('touchend', releaseMove);
+      document.removeEventListener('touchcancel', releaseMove);
+      if (blockingMove) document.removeEventListener('touchmove', preventOuterBounce);
       gestures.forEach((name) => document.removeEventListener(name, preventZoom));
     };
   }, []);

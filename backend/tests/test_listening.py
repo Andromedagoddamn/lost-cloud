@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 
 import pytest
@@ -147,6 +148,42 @@ def test_statistics_empty_and_top_track_limit(client):
     ]
 
 
+def test_all_time_history_skips_corrupt_dates_and_starts_at_first_valid_play(client, tmp_path):
+    with closing(sqlite3.connect(tmp_path / "lostcloud.sqlite3")) as con, con:
+        con.executemany(
+            "INSERT INTO listening_events VALUES (?, 'bad', ?, 10)",
+            enumerate(
+                [
+                    "0001-01-01T00:00:00+00:00",
+                    "1999-12-31T23:59:59+00:00",
+                    "2001-02-31T00:00:00+00:00",
+                    "2002-invalid",
+                    "2026-11-23invalid",
+                    "9999-12-31T00:00:00+00:00",
+                ]
+            ),
+        )
+    empty = client.get(STATISTICS, params={"days": "all"}).json()
+    assert empty["daily"] == [{"date": "2026-11-24", "count": 0, "seconds": 0}]
+    assert empty["top_tracks"] == []
+
+    play = {**EVENT, "started_at": "2026-11-22T11:00:00Z"}
+    assert client.post(EVENTS, json=play).status_code == 201
+    result = client.get(STATISTICS, params={"days": "all"}).json()
+    assert result["days"] == "all"
+    assert len(result["daily"]) == 3
+    assert result["daily"][0] == {"date": "2026-11-22", "count": 1, "seconds": 15}
+    assert result["totals"] == {"count": 1, "seconds": 15}
+    assert result["top_tracks"] == [{"track_id": "101", "count": 1, "seconds": 15}]
+
+
+def test_earliest_allowed_timestamp_is_inclusive_in_utc(client):
+    event = {**EVENT, "started_at": "1999-12-31T23:00:00-01:00"}
+    assert client.post(EVENTS, json=event).status_code == 201
+    first = client.get(STATISTICS, params={"days": "all"}).json()["daily"][0]
+    assert first == {"date": "2000-01-01", "count": 1, "seconds": 15}
+
+
 def test_top_artists_counts_all_events_not_only_top_ten_tracks(client, tmp_path):
     # Check 07: Artist A has 12 tracks x 60s = 720s; Artist B has 1 track x 500s = 500s.
     # Artist A must rank #1 even though top_tracks is truncated to 10 entries.
@@ -240,7 +277,11 @@ def test_top_artists_deduplicates_tables_separates_homonyms_and_tracks_unmatched
                VALUES ('3', 'Three', 'ECHO UK', 'https://soundcloud.com/echo-uk/three')"""
         )
         # Track 4 was deleted from tracks and only exists in multiple run_tracks rows.
-        for run_id, name in ((1, "Old Name"), (2, "Deleted Artist"), (3, "Неизвестный исполнитель")):
+        for run_id, name in (
+            (1, "Old Name"),
+            (2, "Deleted Artist"),
+            (3, "Неизвестный исполнитель"),
+        ):
             con.execute(
                 """INSERT INTO run_tracks (run_id, track_id, title, artist, status)
                    VALUES (?, '4', 'Four', ?, 'existing')""",
@@ -304,7 +345,8 @@ def test_top_artists_deduplicates_tables_separates_homonyms_and_tracks_unmatched
     ]
     assert stats["unmatched_artists"] == {"count": 2, "seconds": 55, "track_count": 2}
     assert (
-        sum(item["seconds"] for item in stats["top_artists"]) + stats["unmatched_artists"]["seconds"]
+        sum(item["seconds"] for item in stats["top_artists"])
+        + stats["unmatched_artists"]["seconds"]
         == stats["totals"]["seconds"]
     )
 
@@ -348,7 +390,9 @@ def test_dst_transitions_and_calendar_month_boundaries(client):
     assert march_athens["days"] == len(march_athens["daily"]) == 31
     assert march_athens["timezone"] == "Europe/Athens"
     assert march_athens["totals"] == {"count": 2, "seconds": 90}
-    march_days = {day["date"]: day["seconds"] for day in march_athens["daily"] if day["seconds"] > 0}
+    march_days = {
+        day["date"]: day["seconds"] for day in march_athens["daily"] if day["seconds"] > 0
+    }
     assert march_days == {"2026-03-29": 40, "2026-03-31": 50}
     assert march_athens["hourly"][0] == {"hour": 0, "count": 1, "seconds": 40}
     assert march_athens["hourly"][23] == {"hour": 23, "count": 1, "seconds": 50}
@@ -384,7 +428,9 @@ def test_dst_transitions_and_calendar_month_boundaries(client):
     assert client.get(STATISTICS, params={"month": "2026-02"}).json()["days"] == 28
 
 
-def test_read_cache_separates_timezone_period_and_month_and_invalidates_on_write(tmp_path, monkeypatch):
+def test_read_cache_separates_timezone_period_and_month_and_invalidates_on_write(
+    tmp_path, monkeypatch
+):
     class FixedClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -408,7 +454,9 @@ def test_read_cache_separates_timezone_period_and_month_and_invalidates_on_write
         utc_7 = client.get(STATISTICS, params={"days": "7", "tz": "UTC"}).json()
         athens_7 = client.get(STATISTICS, params={"days": "7", "tz": "Europe/Athens"}).json()
         utc_month = client.get(STATISTICS, params={"month": "2026-11", "tz": "UTC"}).json()
-        athens_month = client.get(STATISTICS, params={"month": "2026-11", "tz": "Europe/Athens"}).json()
+        athens_month = client.get(
+            STATISTICS, params={"month": "2026-11", "tz": "Europe/Athens"}
+        ).json()
 
         assert utc_7["today"] == "2026-11-24"
         assert athens_7["today"] == "2026-11-25"
@@ -463,7 +511,9 @@ def test_history_start_date_persists_across_padded_windows_and_empty_all(client)
     assert len(all_stats["daily"]) == 10
     assert month_stats["first_event_date"] == "2026-11-15"
     assert len(month_stats["daily"]) == 30
-    assert sum(1 for d in month_stats["daily"] if d["date"] < "2026-11-15" and d["seconds"] == 0) == 20
+    assert (
+        sum(1 for d in month_stats["daily"] if d["date"] < "2026-11-15" and d["seconds"] == 0) == 20
+    )
 
 
 @pytest.mark.parametrize(
@@ -477,7 +527,9 @@ def test_history_start_date_persists_across_padded_windows_and_empty_all(client)
         {"started_at": "1700000000"},
         {"started_at": "2026-02-30T08:00:00Z"},
         {"started_at": "2026-11-24T13:00:00Z"},
+        {"started_at": "0001-01-01T00:00:00Z"},
         {"started_at": "0001-01-01T00:00:00+01:00"},
+        {"started_at": "2000-01-01T00:00:00+01:00"},
         {"seconds": False},
         {"seconds": "15"},
         {"seconds": 1.5},
@@ -518,3 +570,37 @@ def test_invalid_statistics_window(client, days):
 )
 def test_invalid_month_and_timezone_parameters(client, params):
     assert client.get(STATISTICS, params=params).status_code == 422
+
+
+def test_artist_metadata_updates_invalidate_cached_statistics(tmp_path):
+    with (
+        TestClient(create_app(tmp_path)) as client,
+        closing(sqlite3.connect(tmp_path / "lostcloud.sqlite3")) as con,
+    ):
+        assert (
+            client.post(EVENTS, json={**EVENT, "started_at": "2020-01-01T10:00:00Z"}).status_code
+            == 201
+        )
+        path = STATISTICS + "?days=all"
+        assert client.get(path).json()["top_artists"] == []
+        for table, sql in [
+            ("run_tracks", "INSERT INTO run_tracks VALUES (1,'101','T',?,'downloaded',NULL)"),
+            (
+                "artist_tracks",
+                "INSERT INTO artist_tracks (id,title,artist,permalink_url) VALUES ('101','T',?,'url')",
+            ),
+            (
+                "tracks",
+                "INSERT INTO tracks (id,title,artist,permalink_url,added_at) VALUES ('101','T',?,'url','now')",
+            ),
+        ]:
+            with con:
+                con.execute(sql, (table,))
+            assert client.get(path).json()["top_artists"][0]["artist"] == table
+
+
+@pytest.mark.parametrize("month", ["0001-01", "9999-12"])
+def test_supported_calendar_extremes_cannot_overflow(client, month):
+    stats = client.get(STATISTICS, params={"month": month}).json()
+    assert len(stats["daily"]) == 31
+    assert stats["first_event_date"] is None

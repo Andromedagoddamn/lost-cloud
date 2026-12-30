@@ -37,6 +37,21 @@ def merge_order(current, previous, dates=None):
     return order
 
 
+def prune_old_run_tracks(con, keep_completed_runs=10):
+    """Drop redundant outcomes only after the track has a durable Likes position."""
+    if keep_completed_runs < 0:
+        raise ValueError("keep_completed_runs must be non-negative")
+    return con.execute(
+        """DELETE FROM run_tracks
+           WHERE status='existing'
+             AND run_id IN (SELECT id FROM runs WHERE status='completed'
+                            ORDER BY id DESC LIMIT -1 OFFSET ?)
+             AND EXISTS (SELECT 1 FROM tracks
+                         WHERE id=run_tracks.track_id AND likes_position IS NOT NULL)""",
+        (keep_completed_runs,),
+    ).rowcount
+
+
 def historical_order(con, archived):
     # Entries were inserted while traversing the SoundCloud listing, before
     # missing tracks were probed. Reconstruct those snapshots in insertion order.

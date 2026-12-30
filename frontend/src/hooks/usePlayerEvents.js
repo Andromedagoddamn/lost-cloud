@@ -6,13 +6,12 @@ import { bindMediaSession } from '../media-session';
 export function usePlayerEvents({
   audio,
   audioAnalysis,
+  clock,
   lastPosition,
   listening,
   loadedTrackId,
   mediaActions,
   setActionError,
-  setDuration,
-  setElapsed,
   setPlaying,
   setSource,
   wantsPlayback,
@@ -23,15 +22,19 @@ export function usePlayerEvents({
     const events = {
       timeupdate: () => {
         lastPosition.current = player.currentTime;
-        setElapsed(player.currentTime);
+        clock.setElapsed(player.currentTime);
         collector.tick(
           !player.paused && !player.seeking,
           loadedTrackId.current,
           player.currentTime,
         );
       },
+      seeked: () => {
+        lastPosition.current = player.currentTime;
+        clock.setElapsed(player.currentTime);
+      },
       durationchange: () => {
-        if (Number.isFinite(player.duration)) setDuration(player.duration);
+        if (Number.isFinite(player.duration)) clock.setDuration(player.duration);
       },
       play: () => {
         setPlaying(!player.paused);
@@ -101,13 +104,12 @@ export function usePlayerEvents({
   }, [
     audio,
     audioAnalysis,
+    clock,
     lastPosition,
     listening,
     loadedTrackId,
     mediaActions,
     setActionError,
-    setDuration,
-    setElapsed,
     setPlaying,
     setSource,
     wantsPlayback,

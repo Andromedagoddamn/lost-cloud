@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { audioUrl } from '../lib/api';
 import { updateMediaMetadata } from '../lib/media-metadata';
 import { navigationQueue } from '../lib/playback-queue';
+import { createPlaybackClock } from '../lib/playback-clock';
 import { useAudioEngine } from './useAudioEngine';
 import { useKeyboardPlayback } from './useKeyboardPlayback';
 import { useNativeEqualizer } from './useNativeEqualizer';
@@ -20,10 +21,14 @@ export function usePlayer(saved, visibleTracks, setActionError, onDeleteRequest)
     restoredTrack ? { queue: [restoredTrack], index: 0 } : { queue: [], index: -1 },
   );
   const [playing, setPlaying] = useState(false);
-  const [elapsed, setElapsed] = useState(
-    Number.isFinite(saved.elapsed) && saved.elapsed > 0 ? saved.elapsed : 0,
-  );
-  const [duration, setDuration] = useState(Number(restoredTrack?.duration) || 0);
+  const clockRef = useRef(null);
+  if (!clockRef.current) {
+    clockRef.current = createPlaybackClock({
+      elapsed: Number.isFinite(saved.elapsed) && saved.elapsed > 0 ? saved.elapsed : 0,
+      duration: Number(restoredTrack?.duration) || 0,
+    });
+  }
+  const clock = clockRef.current;
   const audio = useRef(null);
   const listening = useRef(null);
   if (!listening.current) listening.current = createListeningCollector();
@@ -47,21 +52,17 @@ export function usePlayer(saved, visibleTracks, setActionError, onDeleteRequest)
     pausePlayback,
   } = usePlaybackControls(audio, prepareAnalysis, setActionError);
   const resumeState = useRef(null);
-  resumeState.current = { current, nativeProfile, elapsed: saved.elapsed };
+  resumeState.current = { current, nativeProfile };
   const resumePlayback = useCallback(() => {
-    const {
-      current: restored,
-      nativeProfile: profile,
-      elapsed: savedElapsed,
-    } = resumeState.current;
+    const { current: restored, nativeProfile: profile } = resumeState.current;
     if (restorePending.current && restored && audio.current) {
       restorePending.current = false;
       loadedTrackId.current = String(restored.id);
-      const position = Number.isFinite(savedElapsed) && savedElapsed > 0 ? savedElapsed : 0;
+      const position = clock.getElapsed();
       setSource(audio.current, audioUrl(restored.id, profile), position);
     }
     resumeSource();
-  }, [audio, resumeSource, setSource]);
+  }, [audio, clock, resumeSource, setSource]);
   const startTrack = useCallback(
     (nextQueue, index) => {
       const track = nextQueue[index];
@@ -81,11 +82,21 @@ export function usePlayer(saved, visibleTracks, setActionError, onDeleteRequest)
       setSource(player, audioUrl(track.id, nativeProfile));
       updateMediaMetadata(track);
       setQueueState({ queue: nextQueue, index });
-      setElapsed(0);
-      setDuration(Number(track.duration) || 0);
+      clock.reset({ elapsed: 0, duration: Number(track.duration) || 0 });
       resumePlayback();
     },
-    [nativeProfile, resumePlayback, setSource],
+    [clock, nativeProfile, resumePlayback, setSource],
+  );
+  const seek = useCallback(
+    (time) => {
+      const next = Number(time);
+      if (!Number.isFinite(next)) return;
+      const clamped = Math.max(0, next);
+      lastPosition.current = clamped;
+      if (audio.current) audio.current.currentTime = clamped;
+      clock.setElapsed(clamped);
+    },
+    [audio, clock],
   );
   useNativeEqualizer({
     audio,
@@ -111,32 +122,40 @@ export function usePlayer(saved, visibleTracks, setActionError, onDeleteRequest)
         onDeleteRequest(chosen);
         return;
       }
-      if (current && String(current.id) === String(chosen.id)) {
+      if (currentId !== null && currentId === String(chosen.id)) {
         if (audio.current.paused || audio.current.error) resumePlayback();
         else pausePlayback();
         return;
       }
       startTrack(visibleTracks, index);
     },
-    [visibleTracks, current, resumePlayback, pausePlayback, startTrack, onDeleteRequest],
+    [visibleTracks, currentId, resumePlayback, pausePlayback, startTrack, onDeleteRequest],
   );
-  function togglePlay() {
+  const playAtRef = useRef(playAt);
+  playAtRef.current = playAt;
+  const togglePlay = useCallback(() => {
     const player = audio.current;
-    if (!current) {
-      if (visibleTracks.length) playAt(0);
+    const { queue: activeQueue, index, visibleTracks: list } = playback.current;
+    if (!activeQueue[index]) {
+      if (list.length) playAtRef.current(0);
       return;
     }
     if (player.paused || player.error) resumePlayback();
     else pausePlayback();
-  }
-  function changeTrack(direction) {
-    const { queue: nextQueue, index } = navigationQueue(playback.current);
-    const next = index + direction;
-    if (index >= 0 && next >= 0 && next < nextQueue.length) startTrack(nextQueue, next);
-    else if (direction < 0 && index === 0) {
-      audio.current.currentTime = 0;
-    } else if (audio.current.ended) setPlaying(false);
-  }
+  }, [audio, resumePlayback, pausePlayback]);
+  const changeTrack = useCallback(
+    (direction) => {
+      const { queue: nextQueue, index } = navigationQueue(playback.current);
+      const next = index + direction;
+      if (index >= 0 && next >= 0 && next < nextQueue.length) startTrack(nextQueue, next);
+      else if (direction < 0 && index === 0) {
+        if (audio.current) audio.current.currentTime = 0;
+        lastPosition.current = 0;
+        clock.setElapsed(0);
+      } else if (audio.current?.ended) setPlaying(false);
+    },
+    [audio, clock, startTrack],
+  );
   useKeyboardPlayback(togglePlay);
   const mediaActions = useRef(null);
   const onEnded = useRef(null);
@@ -150,13 +169,12 @@ export function usePlayer(saved, visibleTracks, setActionError, onDeleteRequest)
   usePlayerEvents({
     audio,
     audioAnalysis,
+    clock,
     lastPosition,
     listening,
     loadedTrackId,
     mediaActions,
     setActionError,
-    setDuration,
-    setElapsed,
     setPlaying,
     setSource,
     wantsPlayback,
@@ -167,34 +185,42 @@ export function usePlayer(saved, visibleTracks, setActionError, onDeleteRequest)
   const updateQueue = useCallback((previous, next) => {
     setQueueState((state) => (state.queue === previous ? { ...state, queue: next } : state));
   }, []);
-  function removeFromQueue(id) {
-    if (String(current?.id) === id) {
-      playback.current = { ...playback.current, queue: [], index: -1 };
-      pausePlayback();
-      audio.current?.removeAttribute('src');
-      audio.current?.load();
-      loadedTrackId.current = null;
-      setQueueState({ queue: [], index: -1 });
-      setPlaying(false);
-    } else {
-      const nextQueue = queue.filter((track) => String(track.id) !== id);
-      setQueueState({
-        queue: nextQueue,
-        index: nextQueue.findIndex((track) => String(track.id) === String(current?.id)),
-      });
-    }
-  }
+  const removeFromQueue = useCallback(
+    (id) => {
+      const active = playback.current.queue[playback.current.index];
+      if (String(active?.id) === id) {
+        playback.current = { ...playback.current, queue: [], index: -1 };
+        pausePlayback();
+        audio.current?.removeAttribute('src');
+        audio.current?.load();
+        loadedTrackId.current = null;
+        restorePending.current = false;
+        clock.reset({ elapsed: 0, duration: 0 });
+        setQueueState({ queue: [], index: -1 });
+        setPlaying(false);
+      } else {
+        setQueueState((state) => {
+          const activeId = String(state.queue[state.index]?.id);
+          const nextQueue = state.queue.filter((track) => String(track.id) !== id);
+          return {
+            queue: nextQueue,
+            index: nextQueue.findIndex((track) => String(track.id) === activeId),
+          };
+        });
+      }
+    },
+    [audio, clock, pausePlayback],
+  );
   return {
     ...engine,
     audio,
     playback,
+    clock,
+    seek,
     onEnded,
     current,
     navigation,
     playing,
-    elapsed,
-    setElapsed,
-    duration,
     startTrack,
     updateQueue,
     playAt,

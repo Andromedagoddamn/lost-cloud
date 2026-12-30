@@ -229,10 +229,6 @@
 .sort-menu[open] summary {
   background: #363636;
 }
-.toolbar-count {
-  color: #999;
-  font-size: 12px;
-}
 .sort-popover {
   left: 0;
   right: 0;

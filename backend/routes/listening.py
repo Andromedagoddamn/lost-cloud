@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from ..listening import listening_statistics, parse_month, parse_timezone
+from ..listening import MIN_LISTENING_DATE, listening_statistics, parse_month, parse_timezone
 
 Identifier = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
 
@@ -45,6 +45,8 @@ class ListeningEvent(BaseModel):
             utc = value.astimezone(timezone.utc)
         except OverflowError as exc:
             raise ValueError("Timestamp is outside the supported UTC range") from exc
+        if utc.date() < MIN_LISTENING_DATE:
+            raise ValueError(f"Timestamp cannot precede {MIN_LISTENING_DATE} UTC")
         if utc > datetime.now(timezone.utc):
             raise ValueError("Timestamp cannot be in the future")
         return utc
@@ -99,6 +101,6 @@ def listening_routes(archive, reads):
             with archive.connect() as con:
                 return listening_statistics(con, resolved_days, today, month=month, tz=tz)
 
-        return reads.json(("listening", resolved_days, month, tz, today), build)
+        return reads.json(("listening", resolved_days, month, tz, today), build, domain="listening")
 
     return router

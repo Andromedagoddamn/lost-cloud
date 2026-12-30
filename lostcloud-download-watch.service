@@ -1,0 +1,12 @@
+[Unit]
+Description=LostCloud active download indicator
+After=lostcloud.service
+
+[Service]
+ExecStart=%h/projects/lostcloud/.venv/bin/python %h/projects/lostcloud/watch-download.py
+Restart=always
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target

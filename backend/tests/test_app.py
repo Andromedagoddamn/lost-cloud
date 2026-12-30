@@ -2,12 +2,14 @@ import sqlite3
 import time
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.provider import ProviderError
+from backend.routes import library
 
 
 class FakeProvider:
@@ -115,6 +117,39 @@ def test_explicit_delete_removes_files_and_prevents_redownload(tmp_path):
     assert (tmp_path / "audio/102.mp3").exists()
 
 
+def test_catalog_and_status_stay_warm_after_listening_and_artist_writes(tmp_path):
+    snapshot = "/api/tracks/snapshot"
+    with (
+        TestClient(create_app(tmp_path)) as client,
+        patch.object(library, "catalog_items", wraps=library.catalog_items) as catalog,
+        patch.object(library, "config", wraps=library.config) as settings,
+    ):
+        tag = client.get(snapshot).headers["etag"]
+        initial = client.get("/api/status").json()
+        assert client.get("/api/listening/statistics?days=all").json()["totals"]["count"] == 0
+        event = {
+            "event_id": "play",
+            "track_id": "1",
+            "started_at": "2020-01-01T00:00:00Z",
+            "seconds": 12,
+        }
+        assert client.post("/api/listening/events", json=event).status_code == 201
+        assert client.get(snapshot, headers={"If-None-Match": tag}).status_code == 304
+        assert client.get("/api/status").json() == initial
+        assert client.get("/api/listening/statistics?days=all").json()["totals"]["count"] == 1
+
+        with sqlite3.connect(tmp_path / "lostcloud.sqlite3") as con:
+            con.execute("""INSERT INTO artist_tracks (id, title, artist, permalink_url)
+                           VALUES ('1', 'Track', 'Artist', 'https://soundcloud.com/a/one')""")
+        assert client.get(snapshot, headers={"If-None-Match": tag}).status_code == 304
+        assert client.get("/api/status").json() == initial
+        assert catalog.call_count == settings.call_count == 1
+
+        with sqlite3.connect(tmp_path / "lostcloud.sqlite3") as con:
+            con.execute("INSERT INTO settings VALUES ('likes_revision', 'changed')")
+        assert client.get("/api/status").json()["likes_revision"] == "changed"
+
+
 def test_catalog_snapshot_refreshes_for_database_and_file_changes(tmp_path):
     snapshot = "/api/tracks/snapshot"
     with TestClient(create_app(tmp_path)) as client:
@@ -145,11 +180,17 @@ def test_catalog_snapshot_refreshes_for_database_and_file_changes(tmp_path):
             con.execute("UPDATE tracks SET title='Edited' WHERE id='10'")
         changed = client.get(snapshot, headers=conditional)
         assert changed.status_code == 200 and "content-encoding" not in changed.headers
+        assert changed.headers["etag"] != full.headers["etag"]
         assert changed.json()["items"][1]["title"] == "Edited"
 
-        (tmp_path / "audio/10.mp3").unlink()
         (tmp_path / "artwork/10.png").unlink()
-        refreshed = client.get(snapshot, headers={"If-None-Match": changed.headers["etag"]})
+        no_artwork = client.get(snapshot, headers={"If-None-Match": changed.headers["etag"]})
+        assert no_artwork.status_code == 200
+        assert no_artwork.json()["items"][1]["artwork_url"] is None
+        assert no_artwork.json()["items"][1]["downloaded"]
+
+        (tmp_path / "audio/10.mp3").unlink()
+        refreshed = client.get(snapshot, headers={"If-None-Match": no_artwork.headers["etag"]})
         assert refreshed.status_code == 200
         assert not refreshed.json()["items"][1]["downloaded"]
         assert refreshed.json()["items"][1]["artwork_url"] is None

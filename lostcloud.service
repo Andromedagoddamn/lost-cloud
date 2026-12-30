@@ -1,0 +1,19 @@
+[Unit]
+Description=LostCloud personal music archive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/lostcloud
+Environment=LOSTCLOUD_DATA=%h/projects/lostcloud/data
+Environment=LOSTCLOUD_EMBED_LIKES_ORDER=1
+EnvironmentFile=-%h/.config/lostcloud/soundcloud.env
+ExecStart=%h/projects/lostcloud/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --no-access-log
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -1,54 +1,43 @@
 import { useEffect, useRef } from 'react';
+import { PLAYER_PREFERENCES, createPlayerPreferencesController } from '../lib/player-preferences';
 
-export const PLAYER_PREFERENCES = 'lostcloud-player-v1';
+export { PLAYER_PREFERENCES };
 
-export function usePlayerPreferences({ audio, playback, current, elapsed, view, query, sort }) {
-  const elapsedRef = useRef(elapsed);
-  elapsedRef.current = elapsed;
+export function usePlayerPreferences({ audio, playback, clock, current, view, query, sort }) {
+  const stateRef = useRef({ view, query, sort, current });
+  stateRef.current = { view, query, sort, current };
+
+  const clockRef = useRef(clock);
+  clockRef.current = clock;
+
+  const controllerRef = useRef(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createPlayerPreferencesController({
+      getElement: () => audio.current,
+      getPlayback: () => playback.current,
+      getClock: () => clockRef.current,
+      getState: () => stateRef.current,
+    });
+  }
+
   useEffect(() => {
     const element = audio.current;
-    const save = () => {
-      const track = playback.current.queue[playback.current.index];
-      try {
-        localStorage.setItem(
-          PLAYER_PREFERENCES,
-          JSON.stringify({
-            view,
-            query,
-            sort,
-            elapsed: track
-              ? element.getAttribute('src')
-                ? element.currentTime
-                : elapsedRef.current
-              : 0,
-            track: track
-              ? {
-                  id: String(track.id),
-                  title: track.title,
-                  artist: track.artist,
-                  duration: track.duration,
-                  artwork_url: track.artwork_url,
-                  downloaded: track.downloaded,
-                }
-              : null,
-          }),
-        );
-      } catch {
-        /* Storage may be disabled. */
-      }
-    };
-    const saveWhenHidden = () => {
-      if (document.visibilityState === 'hidden') save();
-    };
-    const mediaEvents = ['timeupdate', 'pause', 'seeked'];
-    save();
-    for (const event of mediaEvents) element.addEventListener(event, save);
-    document.addEventListener('visibilitychange', saveWhenHidden);
-    window.addEventListener('pagehide', save);
-    return () => {
-      for (const event of mediaEvents) element.removeEventListener(event, save);
-      document.removeEventListener('visibilitychange', saveWhenHidden);
-      window.removeEventListener('pagehide', save);
-    };
-  }, [audio, playback, view, query, sort, current]);
+    if (!element) return undefined;
+    return controllerRef.current.bind(element, document, window);
+  }, [audio]);
+
+  useEffect(() => {
+    stateRef.current.view = view;
+    stateRef.current.sort = sort;
+    stateRef.current.current = current;
+    controllerRef.current.saveNow();
+  }, [view, sort, current]);
+
+  const previousQuery = useRef(query);
+  useEffect(() => {
+    stateRef.current.query = query;
+    if (previousQuery.current === query) return;
+    previousQuery.current = query;
+    controllerRef.current.scheduleQuerySave();
+  }, [query]);
 }

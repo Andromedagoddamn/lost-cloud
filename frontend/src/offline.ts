@@ -5,6 +5,7 @@ import { audioUrl, artworkUrl } from './lib/api';
 // removed by a service-worker update.
 const MEDIA_CACHE = 'lostcloud-media-v1';
 const pendingSaves = new Map<string, Promise<void>>();
+let swUpdateChecked = false;
 
 export type OfflineTrack = {
   id: string | number;
@@ -32,13 +33,31 @@ function friendlyError(error: unknown): Error {
   return error instanceof Error ? error : new Error('Не удалось сохранить трек на устройстве.');
 }
 
+async function invalidateSwCache(urls: string[]): Promise<void> {
+  if (!urls.length || !('serviceWorker' in navigator)) return;
+  const normalized = urls.map((url) => new URL(url, location.origin).href);
+  const message = { type: 'CACHE_INVALIDATE', urls: normalized };
+  try {
+    const target =
+      navigator.serviceWorker.controller ??
+      (await navigator.serviceWorker.getRegistration('/'))?.active;
+    target?.postMessage(message);
+  } catch {
+    /* service worker cache invalidation is best effort */
+  }
+}
+
 export async function initOffline(): Promise<void> {
   if (!('serviceWorker' in navigator) || !('caches' in window) || !('indexedDB' in window)) {
     throw new Error('Офлайн-режим недоступен в этом браузере или на этом адресе.');
   }
   const existing = await navigator.serviceWorker.getRegistration('/');
-  if (!existing?.active) await navigator.serviceWorker.register('/sw.js');
-  else if (navigator.onLine) void existing.update().catch(() => undefined);
+  if (!existing?.active) {
+    await navigator.serviceWorker.register('/sw.js');
+  } else if (navigator.onLine && !swUpdateChecked) {
+    swUpdateChecked = true;
+    void existing.update().catch(() => undefined);
+  }
   // A failed install leaves ready pending; surface that rather than hanging forever.
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -127,26 +146,39 @@ async function saveTrack(track: OfflineTrack, id: string): Promise<void> {
     if (audio.status === 'rejected') throw audio.reason;
     if (cover.status === 'rejected') throw cover.reason;
     await dbRequest('readwrite', (store) => store.put({ ...track, id }));
+    await invalidateSwCache(storedArtwork ? [url, storedArtwork] : [url]);
     // Persistent storage is best effort: the browser may refuse the request.
     if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false);
   } catch (error) {
+    const rolledBack: string[] = [];
+    if (storedAudio) rolledBack.push(url);
+    if (storedArtwork) rolledBack.push(storedArtwork);
     await Promise.allSettled([
       ...(storedAudio ? [cache.delete(url)] : []),
       ...(storedArtwork ? [cache.delete(storedArtwork)] : []),
     ]);
+    if (rolledBack.length) await invalidateSwCache(rolledBack);
     throw friendlyError(error);
   }
 }
 
 export async function removeTrackOffline(id: string | number): Promise<void> {
   const key = String(id);
-  const record = await dbRequest<OfflineTrack | undefined>('readonly', (store) => store.get(key));
+  // Read and remove metadata in a single readwrite transaction so a failed/partial
+  // removal cannot display a false badge.
+  const record = await dbRequest<OfflineTrack | undefined>('readwrite', (store) => {
+    const getRequest = store.get(key);
+    store.delete(key);
+    return getRequest;
+  });
   const cache = await caches.open(MEDIA_CACHE);
-  // Remove metadata first so a failed/partial removal cannot display a false badge.
-  await dbRequest('readwrite', (store) => store.delete(key));
-  await cache.delete(audioUrl(key));
+  const audio = audioUrl(key);
+  const urlsToInvalidate = [audio];
+  await cache.delete(audio);
   if (record?.artwork_url) {
-    const artwork = new URL(artworkUrl(key), location.origin);
-    await cache.delete(artwork.href);
+    const artwork = new URL(artworkUrl(key), location.origin).href;
+    urlsToInvalidate.push(artwork);
+    await cache.delete(artwork);
   }
+  await invalidateSwCache(urlsToInvalidate);
 }

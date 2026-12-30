@@ -1,5 +1,6 @@
 """SPA hosting, with API paths excluded from the HTML fallback."""
 
+import re
 from pathlib import Path
 
 from fastapi.responses import FileResponse
@@ -9,12 +10,17 @@ from starlette.staticfiles import StaticFiles
 
 from .http_encoding import accepts_gzip
 
+HASHED_ASSET = re.compile(
+    r"assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf|svg|png|jpe?g|webp|avif|gif|wasm)"
+)
+IMMUTABLE = "public, max-age=31536000, immutable"
+
 
 class SPAStaticFiles(StaticFiles):
     async def get_response(self, path, scope):
         if path == "api" or path.startswith("api/"):
             raise HTTPException(404, "Not found")
-        headers = {"Cache-Control": "no-store"}
+        cache_control = IMMUTABLE if HASHED_ASSET.fullmatch(path) else "no-store"
         bundle = path.startswith("assets/") and path.endswith((".css", ".js"))
         if bundle:
             request = Headers(scope=scope)
@@ -31,19 +37,21 @@ class SPAStaticFiles(StaticFiles):
                         )
                         compressed.headers["Content-Encoding"] = "gzip"
                         compressed.headers["Vary"] = "Accept-Encoding"
+                        compressed.headers["Cache-Control"] = cache_control
                         return compressed
         try:
             response = await super().get_response(path, scope)
             if response.status_code != 404:
                 if bundle:
                     response.headers["Vary"] = "Accept-Encoding"
-                if path in (".", "index.html", "sw.js"):
-                    response.headers.update(headers)
+                response.headers["Cache-Control"] = cache_control
                 return response
         except Exception as exc:
             if getattr(exc, "status_code", None) != 404:
                 raise
-        return FileResponse(Path(self.directory) / "index.html", headers=headers)
+        return FileResponse(
+            Path(self.directory) / "index.html", headers={"Cache-Control": "no-store"}
+        )
 
 
 def mount_frontend(app):

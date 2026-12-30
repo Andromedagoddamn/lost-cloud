@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+MIN_LISTENING_DATE = date(2000, 1, 1)
 HOURLY_METHOD = "start_hour"
 UNKNOWN_ARTIST = "Неизвестный исполнитель"
 SQL_BATCH_SIZE = 500
@@ -65,17 +66,23 @@ def parse_month(value: str) -> tuple[int, int]:
     return year, month
 
 
-def _parse_event_dt(raw: str, tzinfo: ZoneInfo) -> datetime:
-    dt = datetime.fromisoformat(raw)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(tzinfo)
+def _parse_event_dt(raw: str, tzinfo: ZoneInfo) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(tzinfo)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _soundcloud_artist_slug(permalink_url: str | None) -> str | None:
     if not isinstance(permalink_url, str) or not permalink_url:
         return None
-    parsed = urlparse(permalink_url)
+    try:
+        parsed = urlparse(permalink_url)
+    except ValueError:
+        return None
     if parsed.scheme not in ("http", "https"):
         return None
     host = (parsed.hostname or "").lower()
@@ -129,7 +136,9 @@ def _resolve_track_artists(con, track_stats: dict[str, dict]) -> tuple[list[dict
             ]
 
     need_artist_tracks = [
-        tid for tid in track_ids if tid not in metadata or metadata[tid][0] is None or metadata[tid][1] is None
+        tid
+        for tid in track_ids
+        if tid not in metadata or metadata[tid][0] is None or metadata[tid][1] is None
     ]
     for batch in _chunks(need_artist_tracks):
         placeholders = ",".join("?" for _ in batch)
@@ -233,7 +242,12 @@ def _resolve_track_artists(con, track_stats: dict[str, dict]) -> tuple[list[dict
 
     ordered = sorted(
         artists.values(),
-        key=lambda item: (-item["seconds"], -item["count"], -item["track_count"], item["artist_id"]),
+        key=lambda item: (
+            -item["seconds"],
+            -item["count"],
+            -item["track_count"],
+            item["artist_id"],
+        ),
     )[:10]
     top_artists = [
         {
@@ -253,68 +267,53 @@ def listening_statistics(con, days, today, *, month: str | None = None, tz: str 
     tzinfo = parse_timezone(tz)
     con.execute("BEGIN")  # Use one snapshot for all aggregates and artist lookups.
 
-    earliest_raw = con.execute("SELECT min(started_at) FROM listening_events").fetchone()[0]
-    first_event_date = _parse_event_dt(earliest_raw, tzinfo).date() if earliest_raw else None
+    # Stored timestamps are UTC. Pad the indexed date bounds by a day to
+    # cover local midnight, then check the exact local date (including DST).
+    earliest = MIN_LISTENING_DATE.isoformat()
+    latest = (today + timedelta(days=2)).isoformat()
+    window = "started_at >= ? AND started_at < ?"
+    # Legacy archives can contain impossible dates or malformed times. Never
+    # expand all-time history from an unvalidated, unbounded minimum.
+    valid = "date(started_at, '+0 days') = substr(started_at, 1, 10)"
+    first_event_date = None
+    for (raw,) in con.execute(
+        f"""SELECT started_at FROM listening_events WHERE {window} AND {valid}
+            ORDER BY started_at""",
+        (earliest, latest),
+    ):
+        first = _parse_event_dt(raw, tzinfo)
+        if first is not None and first.date() <= today:
+            first_event_date = first.date()
+            break
 
     if month is not None:
         year, month_num = parse_month(month)
         start = date(year, month_num, 1)
-        days_in_month = calendar.monthrange(year, month_num)[1]
-        end = start + timedelta(days=days_in_month)
-        scan_all = False
-    elif days == "all":
-        start = min(first_event_date, today) if first_event_date else today
-        end = today + timedelta(days=1)
-        scan_all = True
+        last = start.replace(day=calendar.monthrange(year, month_num)[1])
     else:
-        start = today - timedelta(days=int(days) - 1)
-        end = today + timedelta(days=1)
-        scan_all = False
+        last = today
+        start = (
+            (first_event_date or today) if days == "all" else today - timedelta(days=int(days) - 1)
+        )
 
-    if scan_all:
-        rows = con.execute("SELECT track_id, started_at, seconds FROM listening_events")
-    else:
-        sql_start = (start - timedelta(days=2)).isoformat() if start > date(1, 1, 3) else None
-        sql_end = (end + timedelta(days=2)).isoformat() if end < date(9999, 12, 29) else None
-        if sql_start is not None and sql_end is not None:
-            rows = con.execute(
-                """SELECT track_id, started_at, seconds
-                   FROM listening_events
-                   WHERE started_at >= ? AND started_at < ?""",
-                (sql_start, sql_end),
-            )
-        elif sql_start is not None:
-            rows = con.execute(
-                """SELECT track_id, started_at, seconds
-                   FROM listening_events
-                   WHERE started_at >= ?""",
-                (sql_start,),
-            )
-        elif sql_end is not None:
-            rows = con.execute(
-                """SELECT track_id, started_at, seconds
-                   FROM listening_events
-                   WHERE started_at < ?""",
-                (sql_end,),
-            )
-        else:
-            rows = con.execute("SELECT track_id, started_at, seconds FROM listening_events")
+    lower = max(start, MIN_LISTENING_DATE + timedelta(days=1)) - timedelta(days=1)
+    upper = min(last, today) + timedelta(days=2)
+    if days == "all":
+        window += f" AND {valid}"
+    rows = con.execute(
+        f"SELECT track_id, started_at, seconds FROM listening_events WHERE {window}",
+        (lower.isoformat(), upper.isoformat()),
+    )
 
     daily: dict[str, dict] = {}
     hourly = [{"hour": hour, "count": 0, "seconds": 0} for hour in range(24)]
     track_stats: dict[str, dict] = {}
-    observed_earliest: date | None = None
 
     for row in rows:
         local_dt = _parse_event_dt(row["started_at"], tzinfo)
-        local_date = local_dt.date()
-        if scan_all:
-            if observed_earliest is None or local_date < observed_earliest:
-                observed_earliest = local_date
-            if local_date >= end:
-                continue
-        elif not (start <= local_date < end):
+        if local_dt is None or not start <= local_dt.date() <= last:
             continue
+        local_date = local_dt.date()
         seconds = row["seconds"]
         day_key = local_date.isoformat()
         day_entry = daily.get(day_key)
@@ -336,10 +335,6 @@ def listening_statistics(con, days, today, *, month: str | None = None, tz: str 
             track_entry["count"] += 1
             track_entry["seconds"] += seconds
 
-    if scan_all and observed_earliest is not None:
-        first_event_date = observed_earliest
-        start = min(observed_earliest, today)
-
     top_tracks = [
         {"track_id": track_id, "count": stat["count"], "seconds": stat["seconds"]}
         for track_id, stat in sorted(
@@ -349,7 +344,7 @@ def listening_statistics(con, days, today, *, month: str | None = None, tz: str 
     ]
     top_artists, unmatched_artists = _resolve_track_artists(con, track_stats)
 
-    period = (end - start).days
+    period = (last - start).days + 1
     series = []
     for offset in range(period):
         day_key = (start + timedelta(days=offset)).isoformat()

@@ -1,17 +1,22 @@
 """Range requests for original audio, equalized audio and artwork."""
 
+import hashlib
 import subprocess
-from functools import lru_cache
-from threading import Semaphore
+from collections import OrderedDict
+from concurrent.futures import Future
+from contextlib import suppress
+from threading import Lock, Semaphore
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from ..equalizer import EqualizedAudio, WarmupBusy, parse_gains
+from ..media import atomic_write
+
+LEVELS_PER_BUCKET = 128
 
 
-@lru_cache(maxsize=64)
-def amplitude_envelope(path, mtime_ns):
+def amplitude_envelope(path):
     # Rectify before downsampling so low sample rates retain the music's dynamics.
     return subprocess.check_output(
         [
@@ -31,6 +36,64 @@ def amplitude_envelope(path, mtime_ns):
         stderr=subprocess.DEVNULL,
         timeout=60,
     )
+
+
+class AmplitudeCache:
+    def __init__(self, directory):
+        self.directory = directory
+        self.entries = OrderedDict()
+        self.pending = {}
+        self.lock = Lock()
+        self.analysis_slots = Semaphore(2)
+
+    def get(self, path):
+        info = path.stat()
+        identity = (1, path.name, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        key = hashlib.sha256(repr(identity).encode()).hexdigest()
+        with self.lock:
+            if key in self.entries:
+                self.entries.move_to_end(key)
+                return self.entries[key]
+            pending = self.pending.get(key)
+            if pending is None:
+                job = self.pending[key] = Future()
+        if pending is not None:
+            return pending.result()
+
+        try:
+            levels = self._load(path, key)
+        except BaseException as exc:
+            job.set_exception(exc)
+            raise
+        else:
+            with self.lock:
+                self.entries[key] = levels
+                if len(self.entries) > 64:
+                    self.entries.popitem(last=False)
+            job.set_result(levels)
+            return levels
+        finally:
+            with self.lock:
+                del self.pending[key]
+
+    def _load(self, path, key):
+        # Bound cleanup to one of 256 buckets instead of scanning the entire archive.
+        target = self.directory / key[:2] / (key + ".bin")
+        with suppress(OSError):
+            return target.read_bytes()
+        with self.analysis_slots:
+            levels = amplitude_envelope(path)
+
+        # A read-only or full cache must not prevent playback visualization.
+        with suppress(OSError):
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic_write(target, levels)
+            others = [p for p in target.parent.glob("*.bin") if p != target]
+            if len(others) >= LEVELS_PER_BUCKET:
+                others.sort(key=lambda p: p.stat().st_atime_ns)
+                for stale in others[: len(others) - LEVELS_PER_BUCKET + 1]:
+                    stale.unlink(missing_ok=True)
+        return levels
 
 
 def media_routes(archive, media):
@@ -68,16 +131,15 @@ def media_routes(archive, media):
                 )
         return FileResponse(path, headers={"Accept-Ranges": "bytes"})
 
-    analysis_slots = Semaphore(2)
+    envelopes = AmplitudeCache(archive.data / "levels")
 
     @router.get("/api/levels/{track_id}")
     def get_levels(track_id: str):
         path = media.audio_path(track_id, allow_download=False)
-        with analysis_slots:
-            try:
-                levels = amplitude_envelope(path, path.stat().st_mtime_ns)
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise HTTPException(503, "Не удалось измерить громкость.") from exc
+        try:
+            levels = envelopes.get(path)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(503, "Не удалось измерить громкость.") from exc
         return Response(
             levels,
             media_type="application/octet-stream",

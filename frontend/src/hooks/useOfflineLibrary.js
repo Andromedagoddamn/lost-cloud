@@ -15,12 +15,23 @@ export function useOfflineLibrary(setActionError) {
     }
   }, []);
   useEffect(() => {
+    let cancelled = false;
+    let initError = '';
+    const reloadPromise = reloadOffline();
     initOffline()
       .then(() => {
-        setOfflineReady(true);
-        return reloadOffline();
+        if (!cancelled) setOfflineReady(true);
       })
-      .catch((err) => setOfflineError(`Офлайн-режим недоступен: ${err.message}`));
+      .catch((err) => {
+        initError = `Офлайн-режим недоступен: ${err.message}`;
+        if (!cancelled) setOfflineError(initError);
+      });
+    reloadPromise.then(() => {
+      if (!cancelled && initError) setOfflineError(initError);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [reloadOffline]);
   const toggleOffline = useCallback(
     async (track, local) => {

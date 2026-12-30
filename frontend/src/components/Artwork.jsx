@@ -3,7 +3,7 @@ import { Music2 } from 'lucide-react';
 import { artworkUrl } from '../lib/api';
 
 const loadedArtwork = new Set();
-export default function Artwork({ track, className = '', loading }) {
+const Artwork = React.memo(function Artwork({ track, className = '', loading = 'lazy' }) {
   return (
     <ArtworkImage
       key={`${track?.id || ''}:${track?.artwork_url || ''}`}
@@ -12,18 +12,19 @@ export default function Artwork({ track, className = '', loading }) {
       loading={loading}
     />
   );
-}
+});
+export default Artwork;
 function ArtworkImage({ track, className, loading }) {
   const url = track?.artwork_url ? artworkUrl(track.id) : '';
   const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(() => loadedArtwork.has(url));
+  const [loaded, setLoaded] = useState(() => Boolean(url) && loadedArtwork.has(url));
   const image = useRef(null);
   const ready = () => {
-    loadedArtwork.add(url);
+    if (url) loadedArtwork.add(url);
     setLoaded(true);
   };
   useLayoutEffect(() => {
-    if (image.current?.complete && image.current.naturalWidth > 0) {
+    if (url && image.current?.complete && image.current.naturalWidth > 0) {
       loadedArtwork.add(url);
       setLoaded(true);
     }

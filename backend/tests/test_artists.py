@@ -122,3 +122,61 @@ def test_slow_artist_does_not_block_another_profile(tmp_path):
         finally:
             release.set()
         assert slow.result(timeout=3).status_code == 200
+
+
+def test_concurrent_tracks_share_artist_refresh_and_expiry_skips_writes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.routes import artists
+
+    started = Event()
+    second_lookup = Event()
+    release = Event()
+    calls = []
+    now = 0
+    artist_key = artists.artist_key
+
+    def observe_lookup(url):
+        if url.endswith("/other"):
+            second_lookup.set()
+        return artist_key(url)
+
+    class Provider(ArtistProvider):
+        @staticmethod
+        def artist_tracks(url, token):
+            calls.append(url)
+            started.set()
+            assert release.wait(5)
+            return ArtistProvider.artist_tracks(url, token)
+
+    monkeypatch.setattr(artists, "artist_key", observe_lookup)
+    monkeypatch.setattr(artists, "time", SimpleNamespace(monotonic=lambda: now))
+    with TestClient(create_app(tmp_path, Provider)) as client, sqlite3.connect(
+        tmp_path / "lostcloud.sqlite3"
+    ) as con:
+        con.executemany(
+            """INSERT INTO tracks (id,title,artist,permalink_url,added_at)
+               VALUES (?, 'Title', 'Artist', ?, '2026')""",
+            [("1", "https://soundcloud.com/a/old"), ("3", "https://soundcloud.com/a/other")],
+        )
+        con.commit()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(client.get, "/api/artists/by-track/1")
+            try:
+                assert started.wait(3)
+                second = pool.submit(client.get, "/api/artists/by-track/3")
+                assert second_lookup.wait(3)
+            finally:
+                release.set()
+            assert first.result(timeout=3).json()["total"] == 2
+            assert second.result(timeout=3).json()["total"] == 2
+        assert len(calls) == 1
+        con.executescript("""
+            CREATE TRIGGER reject_update BEFORE UPDATE ON artist_tracks
+            BEGIN SELECT RAISE(ABORT, 'unexpected update'); END;
+        """)
+        version = con.execute("PRAGMA data_version").fetchone()
+        now = 301
+        assert client.get("/api/artists/by-track/1").json()["total"] == 2
+        assert len(calls) == 2
+        assert con.execute("PRAGMA data_version").fetchone() == version

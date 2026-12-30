@@ -217,9 +217,6 @@ button {
   font-size: 12px;
   margin: 0;
 }
-.play-all {
-  padding: 12px 18px;
-}
 .toolbar {
   display: flex;
   justify-content: space-between;

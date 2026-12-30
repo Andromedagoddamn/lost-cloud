@@ -1,7 +1,6 @@
 """Library metadata and explicit deletion."""
 
 import gzip
-import json
 from hashlib import blake2s
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -10,7 +9,8 @@ from fastapi.responses import JSONResponse, Response
 from ..http_encoding import accepts_gzip
 from ..storage import config, now, safe_file
 
-LIBRARY = "permalink_url NOT LIKE '%/sets/%'"
+# Equality on the first index expression preserves catalog order for the remaining keys.
+LIBRARY = "(permalink_url NOT LIKE '%/sets/%') = 1"
 TRACK_ORDER = " ORDER BY added_at DESC, id DESC"
 TRACK_FIELDS = (
     "id, title, artist, duration, artwork_source, artwork_file, audio_file, "
@@ -45,6 +45,8 @@ def library_routes(archive, sync, reads):
     @router.get("/api/status")
     def status():
         files = archive.audio_files.snapshot()
+        desktop = archive.soundcloud.desktop
+        desktop_state = archive.soundcloud.status({}) if desktop else None
 
         def build():
             with db() as con:
@@ -57,7 +59,8 @@ def library_routes(archive, sync, reads):
                 error = None
             return {
                 "connected": bool(cfg.get("profile_url")),
-                "can_like": bool(cfg.get("oauth_token")),
+                **(desktop_state or archive.soundcloud.status(cfg)),
+                "can_like": False,
                 "likes_revision": cfg.get("likes_revision"),
                 "profile_url": cfg.get("profile_url", ""),
                 "sync_running": bool(last and last["status"] == "running"),
@@ -68,7 +71,10 @@ def library_routes(archive, sync, reads):
                 "error": error,
             }
 
-        return reads.json(None if files.symlinks else ("status",), build, revision=files.revision)
+        revision = (files.revision, desktop_state and desktop_state["soundcloud_auth"])
+        return reads.json(
+            None if files.symlinks else ("status",), build, revision=revision, domain="status"
+        )
 
     def catalog_files(key):
         audio_files = archive.audio_files.snapshot()
@@ -99,7 +105,7 @@ def library_routes(archive, sync, reads):
                 ).fetchall()
             return {"items": catalog_items(rows, audio_files, artwork_files), "total": total}
 
-        return reads.json(key, build, revision=revision)
+        return reads.json(key, build, revision=revision, domain="catalog")
 
     @router.get("/api/tracks/snapshot")
     def snapshot(request: Request):
@@ -107,109 +113,14 @@ def library_routes(archive, sync, reads):
 
         def build():
             with db() as con:
-                con.row_factory = None
                 rows = con.execute(
                     f"SELECT {TRACK_FIELDS} FROM tracks WHERE {LIBRARY}{TRACK_ORDER}"
                 )
-                if not audio_files.symlinks and not artwork_files.symlinks:
-                    reg_audio = audio_files.regular
-                    reg_artwork = artwork_files.regular
-                    items = [
-                        {
-                            "id": tid,
-                            "title": title,
-                            "artist": artist,
-                            "duration": duration,
-                            "downloaded_at": downloaded_at,
-                            "added_at": added_at,
-                            "liked_at": liked_at,
-                            "released_at": released_at,
-                            "likes_position": likes_position,
-                            "availability": availability,
-                            "permalink_url": permalink_url,
-                            "local_only": local_only,
-                            "artwork_url": (
-                                f"/api/artwork/{tid}"
-                                if artwork_file in reg_artwork
-                                else (
-                                    artwork_source
-                                    if artwork_source
-                                    and artwork_source.startswith("https://i1.sndcdn.com/")
-                                    else None
-                                )
-                            ),
-                            "downloaded": audio_file in reg_audio,
-                        }
-                        for (
-                            tid,
-                            title,
-                            artist,
-                            duration,
-                            artwork_source,
-                            artwork_file,
-                            audio_file,
-                            downloaded_at,
-                            added_at,
-                            liked_at,
-                            released_at,
-                            likes_position,
-                            availability,
-                            permalink_url,
-                            local_only,
-                        ) in rows
-                    ]
-                else:
-                    con.row_factory = None
-                    items = [
-                        {
-                            "id": tid,
-                            "title": title,
-                            "artist": artist,
-                            "duration": duration,
-                            "downloaded_at": downloaded_at,
-                            "added_at": added_at,
-                            "liked_at": liked_at,
-                            "released_at": released_at,
-                            "likes_position": likes_position,
-                            "availability": availability,
-                            "permalink_url": permalink_url,
-                            "local_only": local_only,
-                            "artwork_url": (
-                                f"/api/artwork/{tid}"
-                                if artwork_files.contains(artwork_file)
-                                else (
-                                    artwork_source
-                                    if artwork_source
-                                    and artwork_source.startswith("https://i1.sndcdn.com/")
-                                    else None
-                                )
-                            ),
-                            "downloaded": audio_files.contains(audio_file),
-                        }
-                        for (
-                            tid,
-                            title,
-                            artist,
-                            duration,
-                            artwork_source,
-                            artwork_file,
-                            audio_file,
-                            downloaded_at,
-                            added_at,
-                            liked_at,
-                            released_at,
-                            likes_position,
-                            availability,
-                            permalink_url,
-                            local_only,
-                        ) in rows
-                    ]
-            body = json.dumps(
-                {"items": items, "total": len(items)}, ensure_ascii=False, separators=(",", ":")
-            ).encode("utf-8")
+                items = catalog_items(rows, audio_files, artwork_files)
+            body = JSONResponse({"items": items, "total": len(items)}).body
             return body, gzip.compress(body, compresslevel=1, mtime=0), blake2s(body).hexdigest()
 
-        body, compressed, digest = reads.get(key, build, revision=revision)
+        body, compressed, digest = reads.get(key, build, revision=revision, domain="catalog")
         tag = f'"{digest}"'
         headers = {
             "ETag": f"W/{tag}",

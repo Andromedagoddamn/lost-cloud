@@ -10,7 +10,7 @@ from maintenance import project_root, publish_snapshot
 
 def read_revision(con):
     settings = dict(
-        con.execute("SELECT key,value FROM settings WHERE key IN ('profile_url', 'oauth_token')")
+        con.execute("SELECT key,value FROM settings WHERE key='profile_url'")
     )
     latest = con.execute("SELECT id, status FROM runs ORDER BY id DESC LIMIT 1").fetchone()
     return settings, latest
@@ -18,7 +18,7 @@ def read_revision(con):
 
 def refresh_order(db_path, revision, dist):
     settings, _ = revision
-    likes = list(provider.likes(settings["profile_url"], settings.get("oauth_token")))
+    likes = list(provider.likes(settings["profile_url"], None))
     with connect_database(db_path) as con:
         con.execute("BEGIN IMMEDIATE")
         if read_revision(con) != revision:
