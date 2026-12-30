@@ -2,6 +2,10 @@
 
 Нативный клиент на SwiftUI, UIKit и AVFoundation. Он подключается к API существующего сервера LostCloud и не встраивает веб-интерфейс или Python-сервер. По умолчанию выбран `http://127.0.0.1:8765`; изменить адрес можно в настройках. Укажите в настройках адрес вашего сервера, доступный устройству. Приложение использует ранее сохранённый адрес, если оно установлено поверх предыдущей версии.
 
+## Версия 2.21 (38)
+
+Оптимизированы потоковое аудио, графика и энергопотребление: потоковая проверка HTTP Range с буферизацией последнего блока в RAM, динамический `MTAudioProcessingTap` (отключается при выключенном/плоском эквалайзере), асинхронное восстановление компактной сессии очереди V3, удаление постоянного 120 Гц лока, кэшированные 4-обложечные миксы и предразмытый фон текстов песен, развязка скролла текста от 10 Гц, изолированный скраббинг графиков статистики, промежуточный размер обложек 384 px и `-O3` для C DSP в Release.
+
 ## Версия 2.20 (37)
 
 Переключение вкладок начинается сразу и плавно замедляется. «Призма» длится 200 мс, переход в настройки и обратно — 240 мс. Цветные края движутся вместе со страницами без снимка экрана.
@@ -84,14 +88,15 @@ zip -qry LostCloud-unsigned.ipa Payload
 Эти тесты можно запустить из каталога ios без симулятора.
 
 ```sh
-swiftc LostCloud/Catalog.swift LostCloud/NativeSearch.swift Tests/SearchAndCatalogTests.swift -o /tmp/lc-search && /tmp/lc-search
-swiftc LostCloud/AudioRanges.swift Tests/AudioRangesTests.swift -o /tmp/lc-ranges && /tmp/lc-ranges
-swiftc LostCloud/LyricsModel.swift Tests/LyricsTests.swift -o /tmp/lc-lyrics && /tmp/lc-lyrics
-swiftc LostCloud/PlaybackPlanner.swift Tests/PlaybackPlannerTests.swift -o /tmp/lc-planner && /tmp/lc-planner
-swiftc LostCloud/LiquidMotion.swift Tests/LiquidMotionTests.swift -o /tmp/lc-liquid && /tmp/lc-liquid
-swiftc LostCloud/TabTransition.swift Tests/TabTransitionTests.swift -o /tmp/lc-tabs && /tmp/lc-tabs
-swiftc LostCloud/PlayerMarqueeText.swift Tests/PlayerLayoutTests.swift -o /tmp/lc-player-layout && /tmp/lc-player-layout
-swiftc LostCloud/EqualizerSettings.swift Tests/EqualizerSettingsTests.swift -o /tmp/lc-settings && /tmp/lc-settings
+swiftc LostCloud/Core/Catalog.swift LostCloud/Core/NativeSearch.swift Tests/SearchAndCatalogTests.swift -o /tmp/lc-search && /tmp/lc-search
+swiftc LostCloud/Core/SingleFlight.swift Tests/SingleFlightTests.swift -o /tmp/lc-sf && /tmp/lc-sf
+swiftc LostCloud/Core/Catalog.swift LostCloud/Core/SharedUtilities.swift LostCloud/Statistics/StatisticsModels.swift LostCloud/Statistics/StatisticsAnalytics.swift Tests/StatisticsTests.swift -o /tmp/lc-stats && /tmp/lc-stats
+swiftc LostCloud/Playback/AudioRanges.swift Tests/AudioRangesTests.swift -o /tmp/lc-ranges && /tmp/lc-ranges
+swiftc LostCloud/Lyrics/LyricsModel.swift Tests/LyricsTests.swift -o /tmp/lc-lyrics && /tmp/lc-lyrics
+swiftc LostCloud/Playback/PlaybackPlanner.swift Tests/PlaybackPlannerTests.swift -o /tmp/lc-planner && /tmp/lc-planner
+swiftc LostCloud/App/TabTransition.swift Tests/TabTransitionTests.swift -o /tmp/lc-tabs && /tmp/lc-tabs
+swiftc LostCloud/NowPlaying/PlayerMarqueeText.swift Tests/PlayerLayoutTests.swift -o /tmp/lc-player-layout && /tmp/lc-player-layout
+swiftc LostCloud/Playback/EqualizerSettings.swift Tests/EqualizerSettingsTests.swift -o /tmp/lc-settings && /tmp/lc-settings
 cc -std=c11 -O2 Tests/PlaybackLevelTests.c -lm -o /tmp/lc-level && /tmp/lc-level
 cc -std=c11 -O2 Tests/EqualizerTests.c -lm -o /tmp/lc-eq && /tmp/lc-eq
 ```

@@ -1,112 +1,520 @@
 // !$*UTF8*$!
 {
- archiveVersion = 1;
- classes = {};
- objectVersion = 56;
- objects = {
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
 /* Begin PBXBuildFile section */
-  A10000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* AppDelegate.swift */; };
-  A1000000000000000000000A /* NativeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* NativeViews.swift */; };
-  A1000000000000000000000B /* NativeAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B /* NativeAPI.swift */; };
-  A1000000000000000000000C /* NativePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000C /* NativePlayer.swift */; };
-  A1000000000000000000000D /* NativeExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* NativeExtras.swift */; };
-  A1000000000000000000000E /* NativeEqualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* NativeEqualizer.swift */; };
-  A1000000000000000000000F /* NativeKaraoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* NativeKaraoke.swift */; };
-  A10000000000000000000010 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* Assets.xcassets */; };
-  A10000000000000000000011 /* ListeningTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011; };
-  A10000000000000000000012 /* NativeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012; };
-  A10000000000000000000023 /* Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000023; };
-  A10000000000000000000013 /* NativeArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013; };
-  A10000000000000000000014 /* NativeNowPlaying.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014; };
-  A10000000000000000000015 /* PlayerTransitionHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015; };
-  A10000000000000000000016 /* NativeLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016; };
-  A10000000000000000000017 /* BrowserSearch.js in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017; };
-  A10000000000000000000018 /* AudioRanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000018; };
-  A10000000000000000000019 /* AudioStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019; };
-  A1000000000000000000001C /* EqualizerBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001C; };
-  A1000000000000000000001D /* LyricsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001D; };
-  A1000000000000000000001F /* EqualizerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001F; };
-  A10000000000000000000020 /* NativeCrossfade.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000020; };
-  A10000000000000000000021 /* LiquidMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021; };
-  A10000000000000000000024 /* TabTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000024; };
-  A1000000000000000000002B /* ArtworkPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002B; };
-  A1000000000000000000002A /* PlayerMarqueeText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002A; };
-  A10000000000000000000027 /* AppFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000027; };
-  A10000000000000000000026 /* NativeDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000026; };
-  A10000000000000000000025 /* NativeLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000025; };
-  A1000000000000000000002C /* NativeQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002C; };
-  A1000000000000000000002D /* NativeStatistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002D; };
-  A1000000000000000000001E /* PlaybackPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001E; };
+		A10000000000000000000100 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000100 /* Assets.xcassets */; };
+		A10000000000000000000101 /* EqualizerBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000102 /* EqualizerBridge.m */; };
+		A10000000000000000000102 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000106 /* AppDelegate.swift */; };
+		A10000000000000000000103 /* AppFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000107 /* AppFeedback.swift */; };
+		A10000000000000000000104 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000108 /* AppServices.swift */; };
+		A10000000000000000000105 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000109 /* AppTheme.swift */; };
+		A10000000000000000000106 /* NativeRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000010A /* NativeRootView.swift */; };
+		A10000000000000000000107 /* TabTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000010B /* TabTransition.swift */; };
+		A10000000000000000000108 /* ArtworkCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000010C /* ArtworkCache.swift */; };
+		A10000000000000000000109 /* ArtworkPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000010D /* ArtworkPalette.swift */; };
+		A1000000000000000000010A /* ArtworkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000010E /* ArtworkViews.swift */; };
+		A1000000000000000000010B /* Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000010F /* Catalog.swift */; };
+		A1000000000000000000010C /* ListeningTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000110 /* ListeningTracker.swift */; };
+		A1000000000000000000010D /* NativeAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000111 /* NativeAPI.swift */; };
+		A1000000000000000000010E /* NativeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000112 /* NativeSearch.swift */; };
+		A1000000000000000000010F /* SharedControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000113 /* SharedControls.swift */; };
+		A10000000000000000000110 /* SharedUtilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000114 /* SharedUtilities.swift */; };
+		A10000000000000000000111 /* SingleFlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000115 /* SingleFlight.swift */; };
+		A10000000000000000000112 /* ArtistScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000116 /* ArtistScreen.swift */; };
+		A10000000000000000000113 /* DiscoveryComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000117 /* DiscoveryComponents.swift */; };
+		A10000000000000000000114 /* DiscoveryMixes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000118 /* DiscoveryMixes.swift */; };
+		A10000000000000000000115 /* DiscoveryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000119 /* DiscoveryModels.swift */; };
+		A10000000000000000000116 /* DiscoveryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000011A /* DiscoveryScreen.swift */; };
+		A10000000000000000000117 /* LibraryBannersAndEmpty.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000011B /* LibraryBannersAndEmpty.swift */; };
+		A10000000000000000000118 /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000011C /* LibraryModels.swift */; };
+		A10000000000000000000119 /* LibraryRangeSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000011D /* LibraryRangeSelection.swift */; };
+		A1000000000000000000011A /* LibraryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000011E /* LibraryScreen.swift */; };
+		A1000000000000000000011B /* LibrarySelectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000011F /* LibrarySelectionViews.swift */; };
+		A1000000000000000000011C /* LyricsBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000120 /* LyricsBackdrop.swift */; };
+		A1000000000000000000011D /* LyricsLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000121 /* LyricsLookup.swift */; };
+		A1000000000000000000011E /* LyricsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000122 /* LyricsModel.swift */; };
+		A1000000000000000000011F /* LyricsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000123 /* LyricsScreen.swift */; };
+		A10000000000000000000120 /* LyricsScrubber.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000124 /* LyricsScrubber.swift */; };
+		A10000000000000000000121 /* LyricsSessionCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000125 /* LyricsSessionCache.swift */; };
+		A10000000000000000000122 /* LyricsStageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000126 /* LyricsStageView.swift */; };
+		A10000000000000000000123 /* NativeQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000127 /* NativeQueue.swift */; };
+		A10000000000000000000124 /* NowPlayingChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000128 /* NowPlayingChrome.swift */; };
+		A10000000000000000000125 /* NowPlayingControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000129 /* NowPlayingControls.swift */; };
+		A10000000000000000000126 /* NowPlayingProgressViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012A /* NowPlayingProgressViews.swift */; };
+		A10000000000000000000127 /* PlayerMarqueeText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012B /* PlayerMarqueeText.swift */; };
+		A10000000000000000000128 /* PlayerTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012C /* PlayerTransition.swift */; };
+		A10000000000000000000129 /* PlayerTransitionHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012D /* PlayerTransitionHaptics.swift */; };
+		A1000000000000000000012A /* AudioRanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012E /* AudioRanges.swift */; };
+		A1000000000000000000012B /* AudioShareExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012F /* AudioShareExporter.swift */; };
+		A1000000000000000000012C /* AudioStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000130 /* AudioStream.swift */; };
+		A1000000000000000000012D /* EqualizerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000131 /* EqualizerSettings.swift */; };
+		A1000000000000000000012E /* OfflineAudioStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000132 /* OfflineAudioStore.swift */; };
+		A1000000000000000000012F /* PlaybackDeck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000133 /* PlaybackDeck.swift */; };
+		A10000000000000000000130 /* PlaybackPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000134 /* PlaybackPlanner.swift */; };
+		A10000000000000000000131 /* PlaybackSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000135 /* PlaybackSessionStore.swift */; };
+		A10000000000000000000132 /* PlaybackState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000136 /* PlaybackState.swift */; };
+		A10000000000000000000133 /* PlayerStore+PlaybackEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000137 /* PlayerStore+PlaybackEngine.swift */; };
+		A10000000000000000000134 /* PlayerStore+Preload.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000138 /* PlayerStore+Preload.swift */; };
+		A10000000000000000000135 /* PlayerStore+SystemIntegration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000139 /* PlayerStore+SystemIntegration.swift */; };
+		A10000000000000000000136 /* PlayerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000013A /* PlayerStore.swift */; };
+		A10000000000000000000137 /* SleepTimerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000013B /* SleepTimerController.swift */; };
+		A10000000000000000000138 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000013C /* HistoryScreen.swift */; };
+		A10000000000000000000139 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000013D /* SettingsScreen.swift */; };
+		A1000000000000000000013A /* SoundCloudSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000013E /* SoundCloudSettings.swift */; };
+		A1000000000000000000013B /* NativeCrossfade.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000013F /* NativeCrossfade.swift */; };
+		A1000000000000000000013C /* NativeEqualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000140 /* NativeEqualizer.swift */; };
+		A1000000000000000000013D /* NativeKaraoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000141 /* NativeKaraoke.swift */; };
+		A1000000000000000000013E /* StatisticsAnalytics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000142 /* StatisticsAnalytics.swift */; };
+		A1000000000000000000013F /* StatisticsAreaChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000143 /* StatisticsAreaChart.swift */; };
+		A10000000000000000000140 /* StatisticsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000144 /* StatisticsModels.swift */; };
+		A10000000000000000000141 /* StatisticsMonthlyRecap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000145 /* StatisticsMonthlyRecap.swift */; };
+		A10000000000000000000142 /* StatisticsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000146 /* StatisticsScreen.swift */; };
+		A10000000000000000000143 /* StatisticsSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000147 /* StatisticsSections.swift */; };
+		A10000000000000000000144 /* StatisticsShareCardRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000148 /* StatisticsShareCardRenderer.swift */; };
+		A10000000000000000000145 /* StatisticsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000149 /* StatisticsStore.swift */; };
 /* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
-  A20000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-  A20000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-  A20000000000000000000005 /* LostCloud.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LostCloud.app; sourceTree = BUILT_PRODUCTS_DIR; };
-  A2000000000000000000000A /* NativeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeViews.swift; sourceTree = "<group>"; };
-  A2000000000000000000000B /* NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAPI.swift; sourceTree = "<group>"; };
-  A2000000000000000000000C /* NativePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayer.swift; sourceTree = "<group>"; };
-  A2000000000000000000000D /* NativeExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeExtras.swift; sourceTree = "<group>"; };
-  A2000000000000000000000E /* NativeEqualizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEqualizer.swift; sourceTree = "<group>"; };
-  A2000000000000000000000F /* NativeKaraoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeKaraoke.swift; sourceTree = "<group>"; };
-  A20000000000000000000010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-  A20000000000000000000011 /* ListeningTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningTracker.swift; sourceTree = "<group>"; };
-  A20000000000000000000012 /* NativeSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSearch.swift; sourceTree = "<group>"; };
-  A20000000000000000000023 /* Catalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Catalog.swift; sourceTree = "<group>"; };
-  A20000000000000000000013 /* NativeArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeArtwork.swift; sourceTree = "<group>"; };
-  A20000000000000000000014 /* NativeNowPlaying.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeNowPlaying.swift; sourceTree = "<group>"; };
-  A20000000000000000000015 /* PlayerTransitionHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransitionHaptics.swift; sourceTree = "<group>"; };
-  A20000000000000000000016 /* NativeLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLyrics.swift; sourceTree = "<group>"; };
-  A20000000000000000000017 /* BrowserSearch.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserSearch.js; sourceTree = "<group>"; };
-  A20000000000000000000018 /* AudioRanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRanges.swift; sourceTree = "<group>"; };
-  A20000000000000000000019 /* AudioStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStream.swift; sourceTree = "<group>"; };
-  A2000000000000000000001A /* EqualizerDSP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = EqualizerDSP.h; sourceTree = "<group>"; };
-  A2000000000000000000001B /* EqualizerBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = EqualizerBridge.h; sourceTree = "<group>"; };
-  A2000000000000000000001C /* EqualizerBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = EqualizerBridge.m; sourceTree = "<group>"; };
-  A2000000000000000000001D /* LyricsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsModel.swift; sourceTree = "<group>"; };
-  A2000000000000000000001F /* EqualizerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerSettings.swift; sourceTree = "<group>"; };
-  A20000000000000000000020 /* NativeCrossfade.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCrossfade.swift; sourceTree = "<group>"; };
-  A20000000000000000000021 /* LiquidMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidMotion.swift; sourceTree = "<group>"; };
-  A20000000000000000000024 /* TabTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabTransition.swift; sourceTree = "<group>"; };
-  A2000000000000000000002B /* ArtworkPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkPalette.swift; sourceTree = "<group>"; };
-  A2000000000000000000002A /* PlayerMarqueeText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerMarqueeText.swift; sourceTree = "<group>"; };
-  A20000000000000000000027 /* AppFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFeedback.swift; sourceTree = "<group>"; };
-  A20000000000000000000026 /* NativeDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDiscovery.swift; sourceTree = "<group>"; };
-  A20000000000000000000025 /* NativeLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibrary.swift; sourceTree = "<group>"; };
-  A2000000000000000000002C /* NativeQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeQueue.swift; sourceTree = "<group>"; };
-  A2000000000000000000002D /* NativeStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeStatistics.swift; sourceTree = "<group>"; };
-  A20000000000000000000022 /* PlaybackLevel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PlaybackLevel.h; sourceTree = "<group>"; };
-  A2000000000000000000001E /* PlaybackPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackPlanner.swift; sourceTree = "<group>"; };
+		A20000000000000000000005 /* LostCloud.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LostCloud.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000100 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A20000000000000000000101 /* EqualizerBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = EqualizerBridge.h; sourceTree = "<group>"; };
+		A20000000000000000000102 /* EqualizerBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = EqualizerBridge.m; sourceTree = "<group>"; };
+		A20000000000000000000103 /* EqualizerDSP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = EqualizerDSP.h; sourceTree = "<group>"; };
+		A20000000000000000000104 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000105 /* PlaybackLevel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PlaybackLevel.h; sourceTree = "<group>"; };
+		A20000000000000000000106 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		A20000000000000000000107 /* AppFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFeedback.swift; sourceTree = "<group>"; };
+		A20000000000000000000108 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
+		A20000000000000000000109 /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTheme.swift; sourceTree = "<group>"; };
+		A2000000000000000000010A /* NativeRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRootView.swift; sourceTree = "<group>"; };
+		A2000000000000000000010B /* TabTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabTransition.swift; sourceTree = "<group>"; };
+		A2000000000000000000010C /* ArtworkCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkCache.swift; sourceTree = "<group>"; };
+		A2000000000000000000010D /* ArtworkPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkPalette.swift; sourceTree = "<group>"; };
+		A2000000000000000000010E /* ArtworkViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkViews.swift; sourceTree = "<group>"; };
+		A2000000000000000000010F /* Catalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Catalog.swift; sourceTree = "<group>"; };
+		A20000000000000000000110 /* ListeningTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningTracker.swift; sourceTree = "<group>"; };
+		A20000000000000000000111 /* NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAPI.swift; sourceTree = "<group>"; };
+		A20000000000000000000112 /* NativeSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSearch.swift; sourceTree = "<group>"; };
+		A20000000000000000000113 /* SharedControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedControls.swift; sourceTree = "<group>"; };
+		A20000000000000000000114 /* SharedUtilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedUtilities.swift; sourceTree = "<group>"; };
+		A20000000000000000000115 /* SingleFlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleFlight.swift; sourceTree = "<group>"; };
+		A20000000000000000000116 /* ArtistScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistScreen.swift; sourceTree = "<group>"; };
+		A20000000000000000000117 /* DiscoveryComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryComponents.swift; sourceTree = "<group>"; };
+		A20000000000000000000118 /* DiscoveryMixes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryMixes.swift; sourceTree = "<group>"; };
+		A20000000000000000000119 /* DiscoveryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryModels.swift; sourceTree = "<group>"; };
+		A2000000000000000000011A /* DiscoveryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryScreen.swift; sourceTree = "<group>"; };
+		A2000000000000000000011B /* LibraryBannersAndEmpty.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBannersAndEmpty.swift; sourceTree = "<group>"; };
+		A2000000000000000000011C /* LibraryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModels.swift; sourceTree = "<group>"; };
+		A2000000000000000000011D /* LibraryRangeSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryRangeSelection.swift; sourceTree = "<group>"; };
+		A2000000000000000000011E /* LibraryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryScreen.swift; sourceTree = "<group>"; };
+		A2000000000000000000011F /* LibrarySelectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySelectionViews.swift; sourceTree = "<group>"; };
+		A20000000000000000000120 /* LyricsBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsBackdrop.swift; sourceTree = "<group>"; };
+		A20000000000000000000121 /* LyricsLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsLookup.swift; sourceTree = "<group>"; };
+		A20000000000000000000122 /* LyricsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsModel.swift; sourceTree = "<group>"; };
+		A20000000000000000000123 /* LyricsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsScreen.swift; sourceTree = "<group>"; };
+		A20000000000000000000124 /* LyricsScrubber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsScrubber.swift; sourceTree = "<group>"; };
+		A20000000000000000000125 /* LyricsSessionCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsSessionCache.swift; sourceTree = "<group>"; };
+		A20000000000000000000126 /* LyricsStageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsStageView.swift; sourceTree = "<group>"; };
+		A20000000000000000000127 /* NativeQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeQueue.swift; sourceTree = "<group>"; };
+		A20000000000000000000128 /* NowPlayingChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingChrome.swift; sourceTree = "<group>"; };
+		A20000000000000000000129 /* NowPlayingControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingControls.swift; sourceTree = "<group>"; };
+		A2000000000000000000012A /* NowPlayingProgressViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingProgressViews.swift; sourceTree = "<group>"; };
+		A2000000000000000000012B /* PlayerMarqueeText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerMarqueeText.swift; sourceTree = "<group>"; };
+		A2000000000000000000012C /* PlayerTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransition.swift; sourceTree = "<group>"; };
+		A2000000000000000000012D /* PlayerTransitionHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransitionHaptics.swift; sourceTree = "<group>"; };
+		A2000000000000000000012E /* AudioRanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRanges.swift; sourceTree = "<group>"; };
+		A2000000000000000000012F /* AudioShareExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioShareExporter.swift; sourceTree = "<group>"; };
+		A20000000000000000000130 /* AudioStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStream.swift; sourceTree = "<group>"; };
+		A20000000000000000000131 /* EqualizerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerSettings.swift; sourceTree = "<group>"; };
+		A20000000000000000000132 /* OfflineAudioStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineAudioStore.swift; sourceTree = "<group>"; };
+		A20000000000000000000133 /* PlaybackDeck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackDeck.swift; sourceTree = "<group>"; };
+		A20000000000000000000134 /* PlaybackPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackPlanner.swift; sourceTree = "<group>"; };
+		A20000000000000000000135 /* PlaybackSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSessionStore.swift; sourceTree = "<group>"; };
+		A20000000000000000000136 /* PlaybackState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackState.swift; sourceTree = "<group>"; };
+		A20000000000000000000137 /* PlayerStore+PlaybackEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore+PlaybackEngine.swift; sourceTree = "<group>"; };
+		A20000000000000000000138 /* PlayerStore+Preload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore+Preload.swift; sourceTree = "<group>"; };
+		A20000000000000000000139 /* PlayerStore+SystemIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore+SystemIntegration.swift; sourceTree = "<group>"; };
+		A2000000000000000000013A /* PlayerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore.swift; sourceTree = "<group>"; };
+		A2000000000000000000013B /* SleepTimerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepTimerController.swift; sourceTree = "<group>"; };
+		A2000000000000000000013C /* HistoryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
+		A2000000000000000000013D /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
+		A2000000000000000000013E /* SoundCloudSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundCloudSettings.swift; sourceTree = "<group>"; };
+		A2000000000000000000013F /* NativeCrossfade.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCrossfade.swift; sourceTree = "<group>"; };
+		A20000000000000000000140 /* NativeEqualizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEqualizer.swift; sourceTree = "<group>"; };
+		A20000000000000000000141 /* NativeKaraoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeKaraoke.swift; sourceTree = "<group>"; };
+		A20000000000000000000142 /* StatisticsAnalytics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsAnalytics.swift; sourceTree = "<group>"; };
+		A20000000000000000000143 /* StatisticsAreaChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsAreaChart.swift; sourceTree = "<group>"; };
+		A20000000000000000000144 /* StatisticsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsModels.swift; sourceTree = "<group>"; };
+		A20000000000000000000145 /* StatisticsMonthlyRecap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsMonthlyRecap.swift; sourceTree = "<group>"; };
+		A20000000000000000000146 /* StatisticsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsScreen.swift; sourceTree = "<group>"; };
+		A20000000000000000000147 /* StatisticsSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsSections.swift; sourceTree = "<group>"; };
+		A20000000000000000000148 /* StatisticsShareCardRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsShareCardRenderer.swift; sourceTree = "<group>"; };
+		A20000000000000000000149 /* StatisticsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
 /* Begin PBXFrameworksBuildPhase section */
-  A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A30000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
+
 /* Begin PBXGroup section */
-  A40000000000000000000001 = {isa = PBXGroup; children = (A40000000000000000000002 /* LostCloud */, A40000000000000000000003 /* Products */,); sourceTree = "<group>"; };
-  A40000000000000000000002 /* LostCloud */ = {isa = PBXGroup; children = (A20000000000000000000001 /* object */, A20000000000000000000004 /* object */, A2000000000000000000000A /* NativeViews.swift */, A2000000000000000000000B /* NativeAPI.swift */, A2000000000000000000000C /* NativePlayer.swift */, A2000000000000000000000D /* NativeExtras.swift */, A2000000000000000000000E /* NativeEqualizer.swift */, A2000000000000000000000F /* NativeKaraoke.swift */, A20000000000000000000010 /* Assets.xcassets */, A20000000000000000000011, A20000000000000000000012, A20000000000000000000023, A20000000000000000000013, A20000000000000000000014, A20000000000000000000015, A20000000000000000000016, A20000000000000000000017, A20000000000000000000018, A20000000000000000000019, A2000000000000000000001A, A2000000000000000000001B, A2000000000000000000001C, A2000000000000000000001D, A2000000000000000000001E, A2000000000000000000001F, A20000000000000000000020, A20000000000000000000021, A20000000000000000000024, A2000000000000000000002B, A2000000000000000000002A, A20000000000000000000027, A20000000000000000000026, A20000000000000000000025, A2000000000000000000002C, A2000000000000000000002D, A20000000000000000000022,); path = LostCloud; sourceTree = "<group>"; };
-  A40000000000000000000003 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000005 /* object */,); name = Products; sourceTree = "<group>"; };
+		A40000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A40000000000000000000002 /* LostCloud */,
+				A40000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A40000000000000000000002 /* LostCloud */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000100 /* Assets.xcassets */,
+				A20000000000000000000101 /* EqualizerBridge.h */,
+				A20000000000000000000102 /* EqualizerBridge.m */,
+				A20000000000000000000103 /* EqualizerDSP.h */,
+				A20000000000000000000104 /* Info.plist */,
+				A20000000000000000000105 /* PlaybackLevel.h */,
+				A40000000000000000000100 /* App */,
+				A40000000000000000000101 /* Core */,
+				A40000000000000000000102 /* Discovery */,
+				A40000000000000000000103 /* Library */,
+				A40000000000000000000104 /* Lyrics */,
+				A40000000000000000000105 /* NowPlaying */,
+				A40000000000000000000106 /* Playback */,
+				A40000000000000000000107 /* Settings */,
+				A40000000000000000000108 /* Sound */,
+				A40000000000000000000109 /* Statistics */,
+			);
+			path = LostCloud;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000005 /* LostCloud.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000100 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000106 /* AppDelegate.swift */,
+				A20000000000000000000107 /* AppFeedback.swift */,
+				A20000000000000000000108 /* AppServices.swift */,
+				A20000000000000000000109 /* AppTheme.swift */,
+				A2000000000000000000010A /* NativeRootView.swift */,
+				A2000000000000000000010B /* TabTransition.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000101 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000010C /* ArtworkCache.swift */,
+				A2000000000000000000010D /* ArtworkPalette.swift */,
+				A2000000000000000000010E /* ArtworkViews.swift */,
+				A2000000000000000000010F /* Catalog.swift */,
+				A20000000000000000000110 /* ListeningTracker.swift */,
+				A20000000000000000000111 /* NativeAPI.swift */,
+				A20000000000000000000112 /* NativeSearch.swift */,
+				A20000000000000000000113 /* SharedControls.swift */,
+				A20000000000000000000114 /* SharedUtilities.swift */,
+				A20000000000000000000115 /* SingleFlight.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000102 /* Discovery */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000116 /* ArtistScreen.swift */,
+				A20000000000000000000117 /* DiscoveryComponents.swift */,
+				A20000000000000000000118 /* DiscoveryMixes.swift */,
+				A20000000000000000000119 /* DiscoveryModels.swift */,
+				A2000000000000000000011A /* DiscoveryScreen.swift */,
+			);
+			path = Discovery;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000103 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000011B /* LibraryBannersAndEmpty.swift */,
+				A2000000000000000000011C /* LibraryModels.swift */,
+				A2000000000000000000011D /* LibraryRangeSelection.swift */,
+				A2000000000000000000011E /* LibraryScreen.swift */,
+				A2000000000000000000011F /* LibrarySelectionViews.swift */,
+			);
+			path = Library;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000104 /* Lyrics */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000120 /* LyricsBackdrop.swift */,
+				A20000000000000000000121 /* LyricsLookup.swift */,
+				A20000000000000000000122 /* LyricsModel.swift */,
+				A20000000000000000000123 /* LyricsScreen.swift */,
+				A20000000000000000000124 /* LyricsScrubber.swift */,
+				A20000000000000000000125 /* LyricsSessionCache.swift */,
+				A20000000000000000000126 /* LyricsStageView.swift */,
+			);
+			path = Lyrics;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000105 /* NowPlaying */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000127 /* NativeQueue.swift */,
+				A20000000000000000000128 /* NowPlayingChrome.swift */,
+				A20000000000000000000129 /* NowPlayingControls.swift */,
+				A2000000000000000000012A /* NowPlayingProgressViews.swift */,
+				A2000000000000000000012B /* PlayerMarqueeText.swift */,
+				A2000000000000000000012C /* PlayerTransition.swift */,
+				A2000000000000000000012D /* PlayerTransitionHaptics.swift */,
+			);
+			path = NowPlaying;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000106 /* Playback */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000012E /* AudioRanges.swift */,
+				A2000000000000000000012F /* AudioShareExporter.swift */,
+				A20000000000000000000130 /* AudioStream.swift */,
+				A20000000000000000000131 /* EqualizerSettings.swift */,
+				A20000000000000000000132 /* OfflineAudioStore.swift */,
+				A20000000000000000000133 /* PlaybackDeck.swift */,
+				A20000000000000000000134 /* PlaybackPlanner.swift */,
+				A20000000000000000000135 /* PlaybackSessionStore.swift */,
+				A20000000000000000000136 /* PlaybackState.swift */,
+				A20000000000000000000137 /* PlayerStore+PlaybackEngine.swift */,
+				A20000000000000000000138 /* PlayerStore+Preload.swift */,
+				A20000000000000000000139 /* PlayerStore+SystemIntegration.swift */,
+				A2000000000000000000013A /* PlayerStore.swift */,
+				A2000000000000000000013B /* SleepTimerController.swift */,
+			);
+			path = Playback;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000107 /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000013C /* HistoryScreen.swift */,
+				A2000000000000000000013D /* SettingsScreen.swift */,
+				A2000000000000000000013E /* SoundCloudSettings.swift */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000108 /* Sound */ = {
+			isa = PBXGroup;
+			children = (
+				A2000000000000000000013F /* NativeCrossfade.swift */,
+				A20000000000000000000140 /* NativeEqualizer.swift */,
+				A20000000000000000000141 /* NativeKaraoke.swift */,
+			);
+			path = Sound;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000109 /* Statistics */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000142 /* StatisticsAnalytics.swift */,
+				A20000000000000000000143 /* StatisticsAreaChart.swift */,
+				A20000000000000000000144 /* StatisticsModels.swift */,
+				A20000000000000000000145 /* StatisticsMonthlyRecap.swift */,
+				A20000000000000000000146 /* StatisticsScreen.swift */,
+				A20000000000000000000147 /* StatisticsSections.swift */,
+				A20000000000000000000148 /* StatisticsShareCardRenderer.swift */,
+				A20000000000000000000149 /* StatisticsStore.swift */,
+			);
+			path = Statistics;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
+
 /* Begin PBXNativeTarget section */
-  A50000000000000000000001 /* LostCloud */ = {isa = PBXNativeTarget; buildConfigurationList = A90000000000000000000002; buildPhases = (A60000000000000000000001 /* object */, A30000000000000000000001 /* object */, A60000000000000000000002 /* object */,); buildRules = (); dependencies = (); name = LostCloud; productName = LostCloud; productReference = A20000000000000000000005; productType = "com.apple.product-type.application"; };
+		A50000000000000000000001 /* LostCloud */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A90000000000000000000002 /* Build configuration list for PBXNativeTarget "LostCloud" */;
+			buildPhases = (
+				A60000000000000000000001 /* Sources */,
+				A30000000000000000000001 /* Frameworks */,
+				A60000000000000000000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LostCloud;
+			productName = LostCloud;
+			productReference = A20000000000000000000005 /* LostCloud.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
+
 /* Begin PBXProject section */
-  A70000000000000000000001 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1500; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 15.0; }; }; }; buildConfigurationList = A90000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = ru; hasScannedForEncodings = 0; knownRegions = (ru, en, Base,); mainGroup = A40000000000000000000001; productRefGroup = A40000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001 /* object */,); };
+		A70000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					A50000000000000000000001 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = A90000000000000000000001 /* Build configuration list for PBXProject "LostCloud" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ru,
+				en,
+				Base,
+			);
+			mainGroup = A40000000000000000000001;
+			productRefGroup = A40000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A50000000000000000000001 /* LostCloud */,
+			);
+		};
 /* End PBXProject section */
-/* Begin PBXSourcesBuildPhase section */
-  A60000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* object */, A1000000000000000000000A, A1000000000000000000000B, A1000000000000000000000C, A1000000000000000000000D, A1000000000000000000000E, A1000000000000000000000F, A10000000000000000000011, A10000000000000000000012, A10000000000000000000023, A10000000000000000000013, A10000000000000000000014, A10000000000000000000015, A10000000000000000000016, A1000000000000000000001C, A10000000000000000000019, A10000000000000000000018, A1000000000000000000001D, A1000000000000000000001E, A1000000000000000000001F, A10000000000000000000020, A10000000000000000000021, A10000000000000000000024, A1000000000000000000002B, A1000000000000000000002A, A10000000000000000000027, A10000000000000000000026, A10000000000000000000025, A1000000000000000000002C, A1000000000000000000002D,); runOnlyForDeploymentPostprocessing = 0; };
-/* End PBXSourcesBuildPhase section */
+
 /* Begin PBXResourcesBuildPhase section */
-  A60000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010,); runOnlyForDeploymentPostprocessing = 0; };
+		A60000000000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000100 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A60000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000101 /* EqualizerBridge.m in Sources */,
+				A10000000000000000000102 /* AppDelegate.swift in Sources */,
+				A10000000000000000000103 /* AppFeedback.swift in Sources */,
+				A10000000000000000000104 /* AppServices.swift in Sources */,
+				A10000000000000000000105 /* AppTheme.swift in Sources */,
+				A10000000000000000000106 /* NativeRootView.swift in Sources */,
+				A10000000000000000000107 /* TabTransition.swift in Sources */,
+				A10000000000000000000108 /* ArtworkCache.swift in Sources */,
+				A10000000000000000000109 /* ArtworkPalette.swift in Sources */,
+				A1000000000000000000010A /* ArtworkViews.swift in Sources */,
+				A1000000000000000000010B /* Catalog.swift in Sources */,
+				A1000000000000000000010C /* ListeningTracker.swift in Sources */,
+				A1000000000000000000010D /* NativeAPI.swift in Sources */,
+				A1000000000000000000010E /* NativeSearch.swift in Sources */,
+				A1000000000000000000010F /* SharedControls.swift in Sources */,
+				A10000000000000000000110 /* SharedUtilities.swift in Sources */,
+				A10000000000000000000111 /* SingleFlight.swift in Sources */,
+				A10000000000000000000112 /* ArtistScreen.swift in Sources */,
+				A10000000000000000000113 /* DiscoveryComponents.swift in Sources */,
+				A10000000000000000000114 /* DiscoveryMixes.swift in Sources */,
+				A10000000000000000000115 /* DiscoveryModels.swift in Sources */,
+				A10000000000000000000116 /* DiscoveryScreen.swift in Sources */,
+				A10000000000000000000117 /* LibraryBannersAndEmpty.swift in Sources */,
+				A10000000000000000000118 /* LibraryModels.swift in Sources */,
+				A10000000000000000000119 /* LibraryRangeSelection.swift in Sources */,
+				A1000000000000000000011A /* LibraryScreen.swift in Sources */,
+				A1000000000000000000011B /* LibrarySelectionViews.swift in Sources */,
+				A1000000000000000000011C /* LyricsBackdrop.swift in Sources */,
+				A1000000000000000000011D /* LyricsLookup.swift in Sources */,
+				A1000000000000000000011E /* LyricsModel.swift in Sources */,
+				A1000000000000000000011F /* LyricsScreen.swift in Sources */,
+				A10000000000000000000120 /* LyricsScrubber.swift in Sources */,
+				A10000000000000000000121 /* LyricsSessionCache.swift in Sources */,
+				A10000000000000000000122 /* LyricsStageView.swift in Sources */,
+				A10000000000000000000123 /* NativeQueue.swift in Sources */,
+				A10000000000000000000124 /* NowPlayingChrome.swift in Sources */,
+				A10000000000000000000125 /* NowPlayingControls.swift in Sources */,
+				A10000000000000000000126 /* NowPlayingProgressViews.swift in Sources */,
+				A10000000000000000000127 /* PlayerMarqueeText.swift in Sources */,
+				A10000000000000000000128 /* PlayerTransition.swift in Sources */,
+				A10000000000000000000129 /* PlayerTransitionHaptics.swift in Sources */,
+				A1000000000000000000012A /* AudioRanges.swift in Sources */,
+				A1000000000000000000012B /* AudioShareExporter.swift in Sources */,
+				A1000000000000000000012C /* AudioStream.swift in Sources */,
+				A1000000000000000000012D /* EqualizerSettings.swift in Sources */,
+				A1000000000000000000012E /* OfflineAudioStore.swift in Sources */,
+				A1000000000000000000012F /* PlaybackDeck.swift in Sources */,
+				A10000000000000000000130 /* PlaybackPlanner.swift in Sources */,
+				A10000000000000000000131 /* PlaybackSessionStore.swift in Sources */,
+				A10000000000000000000132 /* PlaybackState.swift in Sources */,
+				A10000000000000000000133 /* PlayerStore+PlaybackEngine.swift in Sources */,
+				A10000000000000000000134 /* PlayerStore+Preload.swift in Sources */,
+				A10000000000000000000135 /* PlayerStore+SystemIntegration.swift in Sources */,
+				A10000000000000000000136 /* PlayerStore.swift in Sources */,
+				A10000000000000000000137 /* SleepTimerController.swift in Sources */,
+				A10000000000000000000138 /* HistoryScreen.swift in Sources */,
+				A10000000000000000000139 /* SettingsScreen.swift in Sources */,
+				A1000000000000000000013A /* SoundCloudSettings.swift in Sources */,
+				A1000000000000000000013B /* NativeCrossfade.swift in Sources */,
+				A1000000000000000000013C /* NativeEqualizer.swift in Sources */,
+				A1000000000000000000013D /* NativeKaraoke.swift in Sources */,
+				A1000000000000000000013E /* StatisticsAnalytics.swift in Sources */,
+				A1000000000000000000013F /* StatisticsAreaChart.swift in Sources */,
+				A10000000000000000000140 /* StatisticsModels.swift in Sources */,
+				A10000000000000000000141 /* StatisticsMonthlyRecap.swift in Sources */,
+				A10000000000000000000142 /* StatisticsScreen.swift in Sources */,
+				A10000000000000000000143 /* StatisticsSections.swift in Sources */,
+				A10000000000000000000144 /* StatisticsShareCardRenderer.swift in Sources */,
+				A10000000000000000000145 /* StatisticsStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
 /* Begin XCBuildConfiguration section */
-  A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug; };
-  A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_VERSION = 5.0; }; name = Release; };
-  A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 37; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.20; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-  A80000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 37; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.20; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug; };
+		A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {GCC_OPTIMIZATION_LEVEL = 3; CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_VERSION = 5.0; }; name = Release; };
+		A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 38; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.21; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		A80000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {GCC_OPTIMIZATION_LEVEL = 3; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 38; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.21; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
 /* End XCBuildConfiguration section */
+
 /* Begin XCConfigurationList section */
-  A90000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000001 /* object */, A80000000000000000000002 /* object */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-  A90000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000003 /* object */, A80000000000000000000004 /* object */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A90000000000000000000001 /* Build configuration list for PBXProject "LostCloud" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A80000000000000000000001 /* Debug */,
+				A80000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A90000000000000000000002 /* Build configuration list for PBXNativeTarget "LostCloud" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A80000000000000000000003 /* Debug */,
+				A80000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
- };
- rootObject = A70000000000000000000001;
+	};
+	rootObject = A70000000000000000000001 /* Project object */;
 }

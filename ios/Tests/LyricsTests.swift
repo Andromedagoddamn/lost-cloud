@@ -49,6 +49,17 @@ private func testEnhancedLRCWordTimings() {
     check(abs(doc.lines[0].words[0].start - 10.0) < 0.001, "Word 0 start")
     check(abs((doc.lines[0].words[0].end ?? -1) - 10.5) < 0.001, "Word 0 end should match next word start")
     check(abs(doc.lines[0].words[2].start - 11.2) < 0.001, "Word 2 start")
+
+    // Leading untagged text before first <mm:ss.xx> must be preserved in words too
+    let withLeading = "[00:05.00]Intro <00:06.00>beat <00:06.80>drops"
+    guard let leadingDoc = LyricsParser.parse(withLeading) else {
+        check(false, "Expected leading-word LRC to parse")
+        return
+    }
+    check(leadingDoc.lines[0].text == "Intro beat drops", "Full leading text preserved")
+    check(leadingDoc.lines[0].words.map(\.text) == ["Intro ", "beat ", "drops"],
+          "Leading text included in word timings: \(leadingDoc.lines[0].words.map(\.text))")
+    check(abs(leadingDoc.lines[0].words[0].start - 5.0) < 0.001, "Leading word starts at line timestamp")
 }
 
 private func testTTMLWordAndLineParsing() {
@@ -74,6 +85,8 @@ private func testTTMLWordAndLineParsing() {
     check(doc.hasWordTimings, "TTML with spans should have word timings")
     check(doc.lines.count == 2, "Expected 2 TTML lines, got \(doc.lines.count)")
     check(doc.lines[0].words.count == 2, "Expected 2 words in line 0")
+    check(doc.lines[0].words[0].text == "Midnight ", "Inter-word space preserved between spans")
+    check(doc.lines[0].words[1].text == "lights", "No trailing XML indentation attached to last word: '\(doc.lines[0].words[1].text)'")
     check(doc.lines[0].text.contains("Midnight") && doc.lines[0].text.contains("lights"), "Line 0 text")
     check(abs((doc.lines[0].end ?? -1) - 11.0) < 0.01, "Explicit end time parsed")
 
@@ -153,14 +166,41 @@ private func testDiskCachePersistenceAndEviction() {
     check(reopened.load(for: "track-2") == nil, "Explicit removal clears disk entry")
 }
 
+private func testNormalizedUnsortedAndAsyncLoad() async {
+    let unsorted = [
+        LyricLine(time: 20.0, text: "Later"),
+        LyricLine(time: 5.0, text: "First"),
+        LyricLine(time: 12.0, text: "Middle"),
+    ]
+    guard let normalized = LyricsDocument.normalized(lines: unsorted) else {
+        check(false, "Expected normalized document")
+        return
+    }
+    check(normalized.lines.map(\.text) == ["First", "Middle", "Later"], "Normalized sorts chronologically")
+    check(normalized.activeIndex(at: 13.0) == 1, "Binary search works after normalization")
+    check(normalized.firstTimedIndex == 0, "Precomputed firstTimedIndex")
+
+    // Direct unsorted document still safely resolves activeIndex without breaking binary search
+    let rawUnsorted = LyricsDocument(lines: unsorted)
+    check(rawUnsorted.activeIndex(at: 13.0) == 2, "Fallback handles direct unsorted LyricsDocument")
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lc-lyrics-async-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = LyricsDiskStore(directory: dir, maxEntries: 4)
+    store.save(CachedTrackLyrics(providerID: "LRCLIB", document: normalized, savedAt: Date()), for: "async-track")
+    let loaded = await store.loadAsync(for: "async-track")
+    check(loaded?.document == normalized, "Async disk load matches saved document")
+}
+
 @main
 struct LyricsTestsMain {
-    static func main() {
+    static func main() async {
         testStandardLRC()
         testEnhancedLRCWordTimings()
         testTTMLWordAndLineParsing()
         testPlainLyricsStanzasAndSections()
         testDiskCachePersistenceAndEviction()
+        await testNormalizedUnsortedAndAsyncLoad()
         print("LyricsTests OK")
     }
 }

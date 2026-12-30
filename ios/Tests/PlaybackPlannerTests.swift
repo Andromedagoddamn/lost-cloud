@@ -87,6 +87,8 @@ private func testCrossfadeEntry() {
     check(PlaybackSettings.parseCrossfade(" 3,75 ") == 3.75, "Ignore whitespace on paste")
     check(PlaybackSettings.parseCrossfade(",5") == 0.5, "Allow omitting the leading zero")
     check(PlaybackSettings.parseCrossfade("12") == 12, "Accept integer input")
+    check(PlaybackSettings.parseCrossfade("0", allowZero: true) == 0, "Allow explicit zero when requested")
+    check(PlaybackSettings.parseCrossfade("0,00", allowZero: true) == 0, "Allow decimal zero when requested")
     check(PlaybackSettings.restoredCrossfade(.nan) == PlaybackSettings.defaultCrossfade, "Recover invalid duration")
 }
 
@@ -530,6 +532,111 @@ private func testPreloadDeduplication() {
     check(preloadEndOfTrack.isEmpty, "End-of-track sleep timer must not schedule next-track preloads")
 }
 
+private func checkV3RoundTrip(
+    _ state: PlaybackQueueState<TestTrack>, server: String,
+    library: [String: TestTrack], position: Double
+) {
+    let encoder = JSONEncoder()
+    let snapshot = state.makeSnapshotV3(server: server, resourceKey: \.id, isInLibrary: { library[$0] != nil })!
+    let data = try! encoder.encode(snapshot)
+    let checkpoint = try! encoder.encode(state.makeCheckpoint(server: server, position: position)!)
+    let restored = PlaybackQueueState<TestTrack>.restore(
+        sessionData: data, checkpointData: checkpoint, server: server,
+        resourceKey: \.id, trackLookup: { library[$0] }
+    )!
+    let loaded = restored.state
+    check(restored.migration == .none, "A V3 session should not be rewritten on every launch")
+    check(loaded.version == state.version && restored.position == position, "V3 checkpoint and queue version")
+    check(loaded.current == state.current && loaded.sourceAnchorID == state.sourceAnchorID, "V3 current and anchor")
+    check(loaded.sourceEntries == state.sourceEntries, "V3 source tracks and duplicate entry identities")
+    check(loaded.manualQueue == state.manualQueue && loaded.history == state.history, "V3 manual queue and history")
+    check(loaded.upcomingSourceIDs == state.upcomingSourceIDs && loaded.nextCycleIDs == state.nextCycleIDs,
+          "V3 preserves both playback orders exactly")
+    check(loaded.shuffle == state.shuffle && loaded.repeatMode == state.repeatMode, "V3 playback modes")
+}
+
+private func testPersistenceV3() {
+    let server = "https://lostcloud.example/"
+    let a = TestTrack(id: "A", title: "Library Alpha")
+    let b = TestTrack(id: "B", title: "Library Beta")
+    let c = TestTrack(id: "C", title: "Library Gamma")
+    let x = TestTrack(id: "X", title: "Search result")
+    let library = [a.id: a, b.id: b, c.id: c]
+    let encoder = JSONEncoder()
+    var state = PlaybackQueueState<TestTrack>()
+    check(state.makeSnapshotV3(server: server, resourceKey: \.id, isInLibrary: { _ in true }) == nil,
+          "Empty queue has no V3 snapshot")
+    state.setQueue(items: [a, a, b, x, c], startIndex: 0, shuffle: false, repeatMode: .all)
+    state.advance(automatically: false, sleepTimer: .off)
+    state.playNext(x)
+    state.playNext(b)
+    checkV3RoundTrip(state, server: server, library: library, position: 19.25)
+    let snapshot = state.makeSnapshotV3(server: server, resourceKey: \.id, isInLibrary: { library[$0] != nil })!
+    let data = try! encoder.encode(snapshot)
+    let decoded = try! JSONDecoder().decode(QueueSessionSnapshotV3<TestTrack>.self, from: data)
+    check(decoded.formatVersion == 3 && decoded.embeddedTracks == [x.id: x], "Only embed missing tracks, once per ID")
+    check(!String(decoding: data, as: UTF8.self).contains("Library "), "Omit library metadata from every queue section")
+    let checkpoint = try! encoder.encode(state.makeCheckpoint(server: server, position: 19.25)!)
+    func restore(_ bytes: Data, _ cp: Data?, _ catalog: [String: TestTrack]) -> RestoredQueueSession<TestTrack>? {
+        PlaybackQueueState<TestTrack>.restore(
+            sessionData: bytes, checkpointData: cp, server: server,
+            resourceKey: \.id, trackLookup: { catalog[$0] }
+        )
+    }
+
+    let preview = PlaybackQueueState<TestTrack>.restore(
+        sessionData: nil, checkpointData: checkpoint, server: server, resourceKey: \.id
+    )!
+    check(preview.state.current == state.current && preview.position == 19.25, "Checkpoint-only launch keeps the second A")
+    check(preview.state.sourceEntries.count == 1 && preview.state.version == state.version, "Checkpoint has one item")
+    let updated = TestTrack(id: a.id, title: "New title")
+    let refreshed = restore(data, checkpoint, [a.id: updated, c.id: c])!
+    check(refreshed.state.current?.item == updated && refreshed.state.history.first?.item == updated,
+          "Use current library metadata even when the checkpoint has the old title")
+    check(refreshed.state.sourceEntries.map(\.item) == [updated, updated, x, c], "Prune absent library IDs")
+    check(refreshed.state.manualQueue.map(\.item) == [x], "Keep embedded manual tracks when the catalog changes")
+    check(refreshed.state.upcomingSourceEntries.map(\.item) == [x, c], "Deleted sources must not shift indices")
+    check(refreshed.state.nextCycleIDs == refreshed.state.sourceEntries.map(\.entryID), "Clean missing repeat IDs")
+    let nowSaved = TestTrack(id: x.id, title: "Saved result")
+    let saved = restore(data, nil, [a.id: a, x.id: nowSaved])!
+    check(saved.state.manualQueue.first?.item == nowSaved, "Prefer library metadata over a stale embedded track")
+    let noLibrary = restore(data, checkpoint, [:])!
+    check(noLibrary.state.current == state.current && noLibrary.position == 19.25, "Matching checkpoint rescues missing current")
+    check(noLibrary.state.manualQueue.map(\.item) == [x], "Non-library tracks survive with an empty catalog")
+    for (id, version) in [(state.sourceEntries[0].entryID, state.version), (state.current!.entryID, state.version - 1)] {
+        let stale = PlaybackCheckpoint(server: server, track: a, position: 100, entryID: id, queueVersion: version)
+        check(restore(data, try! encoder.encode(stale), library)?.position == 0, "No V3 position across duplicate IDs or versions")
+    }
+    check(PlaybackQueueState<TestTrack>.restore(
+        sessionData: data, checkpointData: checkpoint, server: "https://elsewhere.example/",
+        resourceKey: \.id, trackLookup: { library[$0] }
+    ) == nil, "V3 must be server-specific")
+
+    var json = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    json["upcomingSourceIndices"] = [-1, 3, 3, 2000, 4]
+    let repaired = restore(try! JSONSerialization.data(withJSONObject: json), nil, library)!
+    check(repaired.state.upcomingSourceEntries.map(\.item) == [x, c], "Drop invalid or duplicate V3 indices")
+    json["sourceTrackIDs"] = ["B"]
+    check(restore(try! JSONSerialization.data(withJSONObject: json), nil, library) == nil,
+          "Reject mismatched source ID arrays")
+    check(restore(Data(data.prefix(12)), checkpoint, library)?.state.current == state.current,
+          "Damaged session falls back to the checkpoint")
+
+    state.advance(automatically: false, sleepTimer: .off)
+    state.advance(automatically: false, sleepTimer: .off)
+    state.setShuffle(true)
+    state.playNext(a)
+    check(state.current?.origin == .manual, "Exercise a manual current with a separate source anchor")
+    checkV3RoundTrip(state, server: server, library: library, position: 7)
+    checkV3RoundTrip(state, server: server, library: [:], position: 0)
+
+    state.setQueue(items: [x, a, b, c], startIndex: 1, shuffle: false, repeatMode: .off)
+    let deleted = state.makeSnapshotV3(server: server, resourceKey: \.id, isInLibrary: { _ in true })!
+    let advanced = restore(try! encoder.encode(deleted), nil, [x.id: x, b.id: b, c.id: c])!
+    check(advanced.state.current?.item == b && advanced.state.upcomingSourceEntries.map(\.item) == [c],
+          "With no checkpoint or current track, advance once without replaying earlier entries")
+}
+
 private func testPersistenceV2DuplicatesVersionMismatchAndLegacyMigration() {
     let server = "https://lostcloud.example/"
     let a = TestTrack(id: "A", title: "Alpha")
@@ -563,6 +670,8 @@ private func testPersistenceV2DuplicatesVersionMismatchAndLegacyMigration() {
         return
     }
     check(!restored.migratedFromLegacy, "V2 restore should not report legacy migration")
+    check(restored.migration == .v2, "Schedule a V3 rewrite for V2")
+    checkV3RoundTrip(restored.state, server: server, library: [a.id: a, b.id: b, c.id: c], position: restored.position)
     check(restored.state.current?.entryID == a2ID, "Must restore the SECOND A (a2ID), not A1")
     check(restored.state.sourceAnchorID == a2ID, "Source anchor preserved on second A")
     check(restored.state.manualQueue.map(\.entryID) == [xID], "Manual queue preserved on restore")
@@ -636,6 +745,7 @@ private func testPersistenceV2DuplicatesVersionMismatchAndLegacyMigration() {
         return
     }
     check(migratedDup.migratedFromLegacy, "Flagged as migrated from legacy v1")
+    checkV3RoundTrip(migratedDup.state, server: server, library: [a.id: a, b.id: b, c.id: c], position: migratedDup.position)
     check(migratedDup.state.currentSourceIndex == 2, "Valid v1 index 2 preserved for duplicate track")
     check(migratedDup.state.upcomingSourceEntries.map(\.item) == [c], "Upcoming after migrated index 2 is [C]")
     check(abs(migratedDup.position - 32.0) < 0.001, "Legacy checkpoint matching v1 track preserves position")
@@ -660,6 +770,7 @@ private func testPersistenceV2DuplicatesVersionMismatchAndLegacyMigration() {
         return
     }
     check(migratedShuffle.state.current?.item == c, "Migrated shuffle current is C")
+    checkV3RoundTrip(migratedShuffle.state, server: server, library: [a.id: a, b.id: b, c.id: c], position: 0)
     check(migratedShuffle.state.history.map(\.item) == [a], "Migrated shuffle history preserves played [A]")
     check(migratedShuffle.state.upcomingSourceEntries.map(\.item) == [b, x],
           "Migrated shuffle upcoming preserves popLast order [B, X]")
@@ -817,6 +928,24 @@ private func testSleepTimerAndPhaseContract() {
             check(false, "Manual forward must advance under end-of-track")
         }
     }
+
+    // Repeat mode cycle helper & accessibility labels
+    check(PlaybackRepeatMode.off.next == .all && PlaybackRepeatMode.all.next == .one && PlaybackRepeatMode.one.next == .off,
+          "PlaybackRepeatMode.next cycles off -> all -> one -> off")
+    check(!PlaybackRepeatMode.off.accessibilityValue.isEmpty, "Repeat accessibility value non-empty")
+
+    // Source index map consistency across mutations
+    var idxState = PlaybackQueueState<TestTrack>()
+    let items = ["1", "2", "3", "4"].map { TestTrack(id: $0, title: $0) }
+    idxState.setQueue(items: items, startIndex: 0, shuffle: false, repeatMode: .all)
+    let id3 = idxState.upcomingSourceEntries[1].entryID
+    let id4 = idxState.upcomingSourceEntries[2].entryID
+    idxState.moveUpcomingSource(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+    idxState.removeUpcomingSource(entryID: id3)
+    check(idxState.currentSourceIndex == 0, "currentSourceIndex stays consistent after reorder/remove")
+    check(idxState.upcomingSourceEntries.map(\.item.id) == ["4", "2"], "Upcoming entries reflect O(1) index map after reorder/remove")
+    check(idxState.jumpToEntry(id: id4)?.item.id == "4", "jumpToEntry resolves moved entry via index map")
+    check(idxState.currentSourceIndex == 1, "currentSourceIndex updates after jump to moved entry")
 }
 
 @main
@@ -834,6 +963,7 @@ struct PlaybackPlannerTestsMain {
         testPreloadCount()
         testPreloadDeduplication()
         testPersistenceV2DuplicatesVersionMismatchAndLegacyMigration()
+        testPersistenceV3()
         testSleepTimerAndPhaseContract()
         print("PlaybackPlannerTests OK")
     }

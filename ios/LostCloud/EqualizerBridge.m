@@ -13,7 +13,8 @@
 
 // One player in the app. A single atomic read gives every render block a
 // consistent preset without locking or touching Swift or Objective-C objects.
-static _Atomic(uint32_t) preset;
+// Initialized to flat 0 dB across all 5 bands: (12 << 0) | ... | (12 << 20).
+static _Atomic(uint32_t) preset = 0x00C6318Cu;
 void LCSetEqualizer(int bass, int lowMid, int mid, int highMid, int treble) {
     const int gains[] = {bass, lowMid, mid, highMid, treble};
     uint32_t packed = 0;

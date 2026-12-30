@@ -12,6 +12,12 @@ int main(void) {
     const int16_t mono[] = {16384, -16384};
     float power = LCMeanPower(stereo, 2, 2, 4);
     assert(power == 0.25f && LCMeanPower(mono, 2, 1, 2) == power);
+    // At 257 frames the stride becomes two. Include the last frame and both channels.
+    float longStereo[257 * 2] = {0};
+    for (int i = 1; i < 257; i += 2) longStereo[2*i] = 1.f;
+    longStereo[2*256+1] = -0.5f;
+    assert(LCMeanPower(longStereo, 256, 2, 4) == 0.25f);
+    assert(LCMeanPower(longStereo, 257, 2, 4) == 0.25f / (129 * 2));
     LCPublishPower(&a, power);
     assert(!LCNeedsLevel(&a) && !LCNeedsLevel(&b));
     assert(fabsf(LCTakeLevel(&a, &hold, 1) - 0.5f) < 0.00002f);

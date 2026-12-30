@@ -8,6 +8,7 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) {
 }
 
 private func testSmartSearchParity() {
+    // Mirror frontend/tests/fixtures/search-parity.json with the full ordered IDs from search.js.
     let tracks: [Track] = [
         Track(id: "1", title: "Sky", artist: "Playboi Carti"),
         Track(id: "2", title: "Hello", artist: "Adele"),
@@ -15,37 +16,56 @@ private func testSmartSearchParity() {
         Track(id: "4", title: "✧ Night—Drive ✧", artist: "Sample"),
         Track(id: "5", title: "Café del Mar", artist: "José"),
         Track(id: "6", title: "Гармония + зерокола", artist: "тик ток тренды"),
+        Track(id: "7", title: "東京", artist: "星"),
     ]
-    let cases: [(String, String)] = [
-        ("palyboi carti", "1"),
-        ("carti sky", "1"),
-        ("плейбой карти", "1"),
-        ("руддщ", "2"),
-        ("МОЯ ЛЮБОВЬ", "3"),
-        ("night drive", "4"),
-        ("cafe jose", "5"),
-        ("uhfvjybz", "6"),
-        ("garmoniya", "6"),
-        ("garminia", "6"),
+    let allIDs = tracks.map(\.id)
+    let cases: [(String, [String])] = [
+        ("palyboi carti", ["1"]),
+        ("carti sky", ["1"]),
+        ("плейбой карти", ["1"]),
+        ("руддщ", ["2"]),
+        ("МОЯ ЛЮБОВЬ", ["3"]),
+        ("night drive", ["4"]),
+        ("cafe jose", ["5"]),
+        ("Café José", ["5"]),
+        ("uhfvjybz", ["6"]),
+        ("garmoniya", ["6"]),
+        ("garminia", ["6"]),
+        ("✧", ["4"]),
+        ("—", ["4"]),
+        ("東京", ["7"]),
+        ("京都", []),
+        ("", allIDs),
+        ("   ", allIDs),
+        ("zzzzqqqq", []),
+        ("a", ["1", "2", "4", "5", "3", "6"]),
     ]
-    for (q, expectedID) in cases {
-        let hits = NativeSearch.filter(tracks, query: q)
-        check(hits.first?.id == expectedID, "Query '\(q)' expected first=\(expectedID), got \(hits.first?.id ?? "nil")")
+    for (query, expectedIDs) in cases {
+        let ids = NativeSearch.filter(tracks, query: query).map(\.id)
+        check(ids == expectedIDs, "Query '\(query)' expected \(expectedIDs), got \(ids)")
     }
-    check(NativeSearch.filter(tracks, query: "   ").count == tracks.count, "Whitespace query returns all tracks")
-    check(NativeSearch.filter(tracks, query: "zzzzqqqq").isEmpty, "Non-matching query returns empty")
-    check(!NativeSearch.filter(tracks, query: "a").isEmpty, "Single-char query matches")
-
-    let extended = tracks + [Track(id: "7", title: "東京", artist: "星")]
-    check(NativeSearch.filter(extended, query: "東京").map(\.id) == ["7"], "Non-Latin literal query")
-    check(NativeSearch.filter(extended, query: "✧").map(\.id) == ["4"], "Symbol query")
-    check(NativeSearch.filter(extended, query: "京都").isEmpty, "Unmatched literal query")
 
     // Dual-slot cache test: switching between two distinct track arrays must never return stale results
     let offline = [tracks[1], tracks[3]]
     check(NativeSearch.filter(offline, query: "hello").first?.id == "2", "Offline slot hit")
     check(NativeSearch.filter(tracks, query: "carti").first?.id == "1", "Main slot still warm")
     check(NativeSearch.filter(offline, query: "carti").isEmpty, "Offline slot does not leak main catalog")
+
+    // Regression test for Cyrillic charBit bug (`bucket & 27` mis-mapped letters д/е/ж/з/н/о/п/р/ф/х/ц/ч):
+    // single-edit typo queries against Cyrillic words with those letters must match via fuzzy lower bound.
+    let cyrillicTracks: [Track] = [
+        Track(id: "c1", title: "Дождь на пороге", artist: "Феникс"),
+        Track(id: "c2", title: "Ночной поезд", artist: "Холод"),
+        Track(id: "c3", title: "Цветы февраля", artist: "Чайка"),
+    ]
+    check(NativeSearch.filter(cyrillicTracks, query: "дождь порог").first?.id == "c1", "Cyrillic exact prefix match")
+    check(NativeSearch.filter(cyrillicTracks, query: "дождь пороге").first?.id == "c1", "Cyrillic д/ж/о/п/р/е match")
+    check(NativeSearch.filter(cyrillicTracks, query: "феинкс").first?.id == "c1", "Cyrillic fuzzy swap with ф/е/н")
+    check(NativeSearch.filter(cyrillicTracks, query: "хоол").first?.id == "c2", "Cyrillic fuzzy х/о/д")
+    check(NativeSearch.filter(cyrillicTracks, query: "феврлая").first?.id == "c3", "Cyrillic fuzzy ф/е/р")
+    check(NativeSearch.filter(cyrillicTracks, query: "поезт").first?.id == "c2", "Cyrillic fuzzy п/о/е/з/д (1-edit)")
+    check(NativeSearch.filter(cyrillicTracks, query: "дожть").first?.id == "c1", "Cyrillic fuzzy д/о/ж/д (1-edit)")
+    check(NativeSearch.filter(cyrillicTracks, query: "пороке").first?.id == "c1", "Cyrillic fuzzy п/о/р/о/г/е (1-edit)")
 }
 
 private func testFastSorting() {
@@ -69,6 +89,41 @@ private func testFastSorting() {
 
     let byShort = NativeSearch.sort(tracks, by: .short, isFullCatalog: true)
     check(byShort.map(\.id) == ["2", "4", "1", "3"], "Short sort failed: \(byShort.map(\.id))")
+
+    // NaN / Infinity durations and Latin-1 diacritics must sort deterministically without crashing
+    let edgeTracks: [Track] = [
+        Track(id: "nan", title: "Café", artist: "Z", duration: .nan),
+        Track(id: "inf", title: "Cade", artist: "Z", duration: .infinity),
+        Track(id: "ok", title: "Caze", artist: "Z", duration: 50),
+    ]
+    check(NativeSearch.sort(edgeTracks, by: .short).first?.id == "ok", "Finite duration beats NaN/Inf in short sort")
+    check(NativeSearch.sort(edgeTracks, by: .long).first?.id == "ok", "Finite duration beats NaN/Inf in long sort")
+    check(NativeSearch.sort(edgeTracks, by: .title).map(\.id) == ["inf", "nan", "ok"], "Latin-1 diacritic folded in title sort")
+
+    // BinaryCatalog strips non-finite duration instead of encoding NaN
+    let encodedEdge = BinaryCatalog.encode(server: "https://example.test/", etag: nil, tracks: edgeTracks)
+    let decodedEdge = BinaryCatalog.decode(encodedEdge)
+    check(decodedEdge?.tracks.first(where: { $0.id == "nan" })?.duration == nil, "BinaryCatalog drops NaN duration")
+    check(decodedEdge?.tracks.first(where: { $0.id == "inf" })?.duration == nil, "BinaryCatalog drops Inf duration")
+    check(decodedEdge?.tracks.first(where: { $0.id == "ok" })?.duration == 50, "BinaryCatalog keeps finite duration")
+}
+
+private func testLocalOnlyDecoding() throws {
+    let json = """
+    [
+        {"id":"zero", "title":"T", "artist":"A", "local_only":0},
+        {"id":"one", "title":"T", "artist":"A", "local_only":1},
+        {"id":"true", "title":"T", "artist":"A", "local_only":true},
+        {"id":"false", "title":"T", "artist":"A", "local_only":false},
+        {"id":"null", "title":"T", "artist":"A", "local_only":null},
+        {"id":"omitted", "title":"T", "artist":"A"}
+    ]
+    """
+    let tracks = try JSONDecoder().decode([Track].self, from: Data(json.utf8))
+    let expected: [Bool?] = [false, true, true, false, nil, nil]
+    check(tracks.map(\.localOnly) == expected, "Unexpected local_only values: \(tracks.map(\.localOnly))")
+    let data = BinaryCatalog.encode(server: "https://example.test/", etag: nil, tracks: tracks)
+    check(BinaryCatalog.decode(data)?.tracks == tracks, "BinaryCatalog preserves local_only including false and nil")
 }
 
 private func testCatalogChanges() {
@@ -119,9 +174,29 @@ private func testPages() {
     check(TrackSearch.path(term: "A+B & C", offset: 0, limit: 50).contains("q=A%2BB%20%26%20C"), "Keep plus in query")
 }
 
+private func testRangeSelection() {
+    let tracks = (0..<1500).map { Track(id: String($0), title: "", artist: "") }
+    let add = TrackRangeSelection(tracks: tracks, anchor: 5, original: ["2", "7", "outside"])
+    check(add.selection(through: 5) == ["2", "5", "7", "outside"], "Hold selects anchor")
+    check(add.selection(through: 9) == ["2", "5", "6", "7", "8", "9", "outside"], "Fast downward sweep")
+    check(add.selection(through: 3) == ["2", "3", "4", "5", "7", "outside"], "Reverse across anchor")
+    check(add.selection(through: 1499).count == 1497, "Long drag reaches last item")
+    let remove = TrackRangeSelection(tracks: tracks, anchor: 7, original: ["0", "4", "7", "9"])
+    check(remove.selection(through: 0) == ["9"], "Drag from checked row clears range")
+    check(remove.selection(through: 5) == ["0", "4", "9"], "Reverse restores selection")
+    check(remove.selection(through: 9) == ["0", "4"], "Downward deselection")
+    check(remove.selection(through: -1) == remove.original, "Stale marker")
+    for h: CGFloat in [100, 440, 780] {
+        check(TrackRangeSelection.velocity(y: h / 2, height: h) == 0, "No scrolling in middle")
+        check(TrackRangeSelection.velocity(y: -5, height: h) == -720, "Upper cap")
+        check(TrackRangeSelection.velocity(y: h + 5, height: h) == 720, "Lower cap")
+        check(TrackRangeSelection.velocity(y: 8, height: h) < TrackRangeSelection.velocity(y: 24, height: h), "Accelerate near edge")
+    }
+}
+
 @main
 struct SearchAndCatalogTestsMain {
-    static func main() {
+    static func main() throws {
         let covers = [nil, "", "a", "a", "b", "c", "d", "e"].enumerated().map {
             Track(id: String($0.offset), title: "", artist: "", artworkURL: $0.element)
         }
@@ -129,8 +204,19 @@ struct SearchAndCatalogTestsMain {
         for count in 0...4 {
             check(Track.mixCoverTracks(Array(covers.suffix(count))).count == count, "Short mix cover fallback")
         }
+        let shareTrack = Track(id: "s", title: "", artist: "", permalinkURL: "https://soundcloud.com/a/b")
+        var stored = shareTrack
+        stored.permalinkURL = "https://on.soundcloud.com/demo"
+        check(shareTrack.shareLink(stored: stored)?.absoluteString == stored.permalinkURL, "Use current archive link")
+        for bad in ["file:///tmp/test", "https://soundcloud.com.example.org/test", "https://user@soundcloud.com/a/b", "http://localhost/audio"] {
+            stored.permalinkURL = bad
+            check(stored.shareLink(stored: nil) == nil, "Do not share local or untrusted URLs")
+            check(shareTrack.shareLink(stored: stored)?.absoluteString == shareTrack.permalinkURL, "Fall back to track URL")
+        }
+        testRangeSelection()
         testSmartSearchParity()
         testFastSorting()
+        try testLocalOnlyDecoding()
         testCatalogChanges()
         testPages()
         print("SearchAndCatalogTests OK")
