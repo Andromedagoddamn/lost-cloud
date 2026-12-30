@@ -215,7 +215,7 @@ extension PlayerStore {
             MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
-        if let index = queueState.currentSourceIndex { info[MPMediaItemPropertyPlaybackQueueIndex] = index }
+        if let index = queueState.currentSourceIndex { info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }

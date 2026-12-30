@@ -278,7 +278,7 @@ struct LibraryToolbarModifier<LeadingMenu: View, TrailingMenu: View>: ViewModifi
         #endif
     }
 
-    private func legacyToolbar(_ content: Content) -> some View {
+    private func legacyToolbar<V: View>(_ content: V) -> some View {
         content.toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 HStack(spacing: 4) {
