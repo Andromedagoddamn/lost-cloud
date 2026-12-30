@@ -136,9 +136,9 @@
 		A20000000000000000000134 /* PlaybackPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackPlanner.swift; sourceTree = "<group>"; };
 		A20000000000000000000135 /* PlaybackSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSessionStore.swift; sourceTree = "<group>"; };
 		A20000000000000000000136 /* PlaybackState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackState.swift; sourceTree = "<group>"; };
-		A20000000000000000000137 /* PlayerStore+PlaybackEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore+PlaybackEngine.swift; sourceTree = "<group>"; };
-		A20000000000000000000138 /* PlayerStore+Preload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore+Preload.swift; sourceTree = "<group>"; };
-		A20000000000000000000139 /* PlayerStore+SystemIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore+SystemIntegration.swift; sourceTree = "<group>"; };
+		A20000000000000000000137 /* PlayerStore+PlaybackEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerStore+PlaybackEngine.swift"; sourceTree = "<group>"; };
+		A20000000000000000000138 /* PlayerStore+Preload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerStore+Preload.swift"; sourceTree = "<group>"; };
+		A20000000000000000000139 /* PlayerStore+SystemIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerStore+SystemIntegration.swift"; sourceTree = "<group>"; };
 		A2000000000000000000013A /* PlayerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerStore.swift; sourceTree = "<group>"; };
 		A2000000000000000000013B /* SleepTimerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepTimerController.swift; sourceTree = "<group>"; };
 		A2000000000000000000013C /* HistoryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
