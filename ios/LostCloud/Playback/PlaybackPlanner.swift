@@ -1449,10 +1449,11 @@ struct PlayerDragMetrics {
     let allowsPaging: Bool
     let pageWidth: CGFloat
     let verticalDistance: CGFloat
+    var bidirectionalVertical: Bool = false
 
     func motion(for translation: CGSize) -> CGSize {
         let horizontal = allowsPaging ? translation.width : 0
-        let vertical = expanded ? max(0, translation.height) : min(0, translation.height)
+        let vertical = bidirectionalVertical ? translation.height : (expanded ? max(0, translation.height) : min(0, translation.height))
         let total = abs(horizontal) + abs(vertical)
         guard total > 0 else { return .zero }
         let fraction = abs(horizontal) / total

@@ -37,6 +37,9 @@ struct NowPlayingTopBar: View {
             Spacer(minLength: 8)
 
             Menu {
+                Button(action: onOpenQueue) {
+                    Label("Очередь", systemImage: "list.bullet")
+                }
                 Button(action: onRevealInLibrary) {
                     Label("Показать в медиатеке", systemImage: "music.note.list")
                 }
@@ -160,48 +163,114 @@ struct NowPlayingTransportRow: View {
 }
 
 struct NowPlayingExtrasRow: View {
+    let track: Track
+    let library: LibraryStore
+    @ObservedObject var archiveStore: ArchiveStateStore
     let shuffle: Bool
     let repeatMode: PlaybackRepeatMode
     let preparingShare: Bool
     let width: CGFloat
     let onOpenLyrics: (Bool) -> Void
-    let onOpenQueue: () -> Void
     let onToggleShuffle: () -> Void
     let onCycleRepeat: () -> Void
     let onShareFile: () -> Void
     let onShareLink: () -> Void
 
+    init(
+        track: Track,
+        library: LibraryStore,
+        shuffle: Bool,
+        repeatMode: PlaybackRepeatMode,
+        preparingShare: Bool,
+        width: CGFloat,
+        onOpenLyrics: @escaping (Bool) -> Void,
+        onToggleShuffle: @escaping () -> Void,
+        onCycleRepeat: @escaping () -> Void,
+        onShareFile: @escaping () -> Void,
+        onShareLink: @escaping () -> Void
+    ) {
+        self.track = track
+        self.library = library
+        self._archiveStore = ObservedObject(wrappedValue: library.archiveStore)
+        self.shuffle = shuffle
+        self.repeatMode = repeatMode
+        self.preparingShare = preparingShare
+        self.width = width
+        self.onOpenLyrics = onOpenLyrics
+        self.onToggleShuffle = onToggleShuffle
+        self.onCycleRepeat = onCycleRepeat
+        self.onShareFile = onShareFile
+        self.onShareLink = onShareLink
+    }
+
+    private var archiveState: ArchiveState {
+        if library.track(withID: track.id) != nil { return .saved }
+        return archiveStore.states[track.id] ?? library.archiveState(track)
+    }
+
+    private func triggerAddToLibrary() {
+        AppHaptics.lightImpact()
+        let server = library.serverURL
+        Task {
+            guard library.serverURL == server else { return }
+            await library.save(track)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            Image(systemName: "quote.bubble")
-                .foregroundStyle(.secondary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .gesture(LongPressGesture(minimumDuration: 0.55).exclusively(before: TapGesture()).onEnded { result in
-                    AppHaptics.lightImpact()
-                    switch result {
-                    case .first: onOpenLyrics(true)
-                    case .second: onOpenLyrics(false)
-                    }
-                })
-                .accessibilityLabel("Текст песни")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { onOpenLyrics(false) }
-                .accessibilityAction(named: Text("Выбрать источник текста")) { onOpenLyrics(true) }
+            Menu {
+                Button(action: onShareFile) { Label("Отправить файл", systemImage: "waveform") }
+                Button(action: onShareLink) { Label("Отправить ссылку", systemImage: "link") }
+            } label: {
+                if preparingShare {
+                    ProgressView().frame(width: 44, height: 44)
+                } else {
+                    Image(systemName: "square.and.arrow.up")
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+            .tint(.secondary)
+            .disabled(preparingShare)
+            .accessibilityLabel("Поделиться")
 
             Spacer(minLength: 0)
 
-            Button {
-                AppHaptics.lightImpact()
-                onOpenQueue()
-            } label: {
-                Image(systemName: "list.bullet")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            Group {
+                switch archiveState {
+                case .idle:
+                    Button(action: triggerAddToLibrary) {
+                        Image(systemName: "plus")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Добавить в медиатеку")
+                case .saving:
+                    ProgressView()
+                        .frame(width: 44, height: 44)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Добавляем в медиатеку")
+                case .saved:
+                    Image(systemName: "checkmark")
+                        .foregroundColor(libraryAccent)
+                        .frame(width: 44, height: 44)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("В медиатеке")
+                case .failed:
+                    Button(action: triggerAddToLibrary) {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundColor(.red)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Повторить добавление в медиатеку")
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Очередь")
 
             Spacer(minLength: 0)
 
@@ -235,22 +304,21 @@ struct NowPlayingExtrasRow: View {
 
             Spacer(minLength: 0)
 
-            Menu {
-                Button(action: onShareFile) { Label("Отправить файл", systemImage: "waveform") }
-                Button(action: onShareLink) { Label("Отправить ссылку", systemImage: "link") }
-            } label: {
-                if preparingShare {
-                    ProgressView().frame(width: 44, height: 44)
-                } else {
-                    Image(systemName: "square.and.arrow.up")
-                        .foregroundStyle(Color.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-            }
-            .tint(.secondary)
-            .disabled(preparingShare)
-            .accessibilityLabel("Поделиться")
+            Image(systemName: "quote.bubble")
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .gesture(LongPressGesture(minimumDuration: 0.55).exclusively(before: TapGesture()).onEnded { result in
+                    AppHaptics.lightImpact()
+                    switch result {
+                    case .first: onOpenLyrics(true)
+                    case .second: onOpenLyrics(false)
+                    }
+                })
+                .accessibilityLabel("Текст песни")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onOpenLyrics(false) }
+                .accessibilityAction(named: Text("Выбрать источник текста")) { onOpenLyrics(true) }
         }
         .font(.title3)
         .frame(width: width, height: 44)
@@ -262,19 +330,20 @@ struct NowPlayingCover: View {
     let artworkLocal: URL?
     let artworkRemote: URL?
     let size: CGFloat
+    var corner: CGFloat = 22
     let progress: CGFloat
     let isCurrent: Bool
     let phase: PlaybackPhase
     let showsLoadingIndicator: Bool
+    var transitioning: Bool = false
     let reduceMotion: Bool
 
     var body: some View {
-        let corner: CGFloat = 22
         let isPlaying = phase == .playing
         let isLoading = phase == .loading
         let isFailed = phase == .failed
-        let expandedOverlayVisibility = max(0, (progress - 0.65) / 0.35)
-        let showSpinner = isCurrent && isLoading && showsLoadingIndicator && progress > 0.65
+        let expandedOverlayVisibility = max(0, min(1, (progress - 0.45) / 0.55))
+        let showSpinner = isCurrent && isLoading && showsLoadingIndicator && !transitioning && progress > 0.99
         let showPausedScrim = isCurrent && !isPlaying && !isLoading && !isFailed
         let showFailedScrim = isCurrent && isFailed
         let showScrim = showPausedScrim || showFailedScrim
@@ -285,13 +354,13 @@ struct NowPlayingCover: View {
             local: artworkLocal,
             remote: artworkRemote,
             size: size,
-            corner: corner,
+            corner: 0,
             preferredPixels: 1024
         )
         .equatable()
         .overlay {
             ZStack {
-                RoundedRectangle(cornerRadius: corner, style: .continuous).fill(.black.opacity(0.50))
+                Rectangle().fill(.black.opacity(0.50))
                 if showFailedScrim {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: min(44, size * 0.18), weight: .semibold))
@@ -319,5 +388,6 @@ struct NowPlayingCover: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showSpinner)
             .allowsHitTesting(false)
         }
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
 }

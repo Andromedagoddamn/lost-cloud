@@ -8,7 +8,7 @@ The current app interface is in Russian.
 
 - **Archive & Sync:** Mirrors public SoundCloud likes locally (`audio` + `artwork` + SQLite metadata), preserves original likes ordering and unavailable tracks, and supports direct public track/artist search and archive saves.
 - **Web Player & Offline PWA:** Virtualized track list, pure-JS Bigram-Bitset + 32-bit Myers search (offloaded to a Web Worker for large libraries), IndexedDB + Service Worker offline playback with HTTP `Range` (`206`/`416`), 5-band equalizer, ASCII Cloudscape canvas visualizer, and listening statistics.
-- **Native iOS / iPadOS Client (`ios/`):** Zero third-party dependencies, iOS 15.4+, modular SwiftUI/UIKit/AVFoundation client (`v2.21`), bounded 512 KiB HTTP `Range` streaming + offline auto-cache, dynamic C DSP 5-band equalizer (`MTAudioProcessingTap` attached only when EQ is active), synchronized lyrics, discovery mixes, and monthly/timezone listening statistics. See [ios/README.md](ios/README.md).
+- **Native iOS / iPadOS Client (`ios/`):** Zero third-party dependencies, iOS 15.4+, modular SwiftUI/UIKit/AVFoundation client (`v2.22`), bounded 512 KiB HTTP `Range` streaming + offline auto-cache, dynamic C DSP 5-band equalizer (`MTAudioProcessingTap` attached only when EQ is active), synchronized lyrics, discovery mixes, and monthly/timezone listening statistics. See [ios/README.md](ios/README.md).
 - **Discovery & Optional SoundCloud Account:** Local recommendations from listening history, public SoundCloud station mixes and link resolution, plus optional SoundCloud OAuth (`LOSTCLOUD_SC_*`) or desktop session helper.
 
 ## Quick start

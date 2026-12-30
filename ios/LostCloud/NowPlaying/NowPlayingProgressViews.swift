@@ -37,10 +37,13 @@ struct NowPlayingProgress: View {
     @State private var sliderValue: Double = 0
 
     var body: some View {
-        // Sample the actual AVPlayer audio clock smoothly up to 20 fps while visible and playing.
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !player.isPlaying || editing || !isVisible)) { _ in
+        // Sample the AVPlayer audio clock at native refresh rate (60/120 Hz) while visible and playing
+        // so the thumb never aliases against 50 ms (20 Hz) intervals on short tracks.
+        TimelineView(.animation(minimumInterval: nil, paused: !player.isPlaying || editing || !isVisible)) { _ in
             let duration = player.duration.isFinite ? max(0, player.duration) : 0
             let position = min(duration, max(0, editing ? sliderValue : player.displayPosition))
+            let elapsedWholeSeconds = Int(position.rounded(.down))
+            let remainingWholeSeconds = Int(max(0, duration - position).rounded(.down))
             VStack(spacing: 3) {
                 Slider(
                     value: Binding(
@@ -66,18 +69,31 @@ struct NowPlayingProgress: View {
                 .disabled(duration <= 0)
                 .tint(libraryAccent)
                 .accessibilityLabel("Позиция воспроизведения")
-                .accessibilityValue("\(timeString(position)) из \(timeString(duration))")
+                .accessibilityValue("\(timeString(Double(elapsedWholeSeconds))) из \(timeString(duration))")
 
-                HStack {
-                    Text(timeString(position))
-                    Spacer()
-                    Text("−" + timeString(max(0, duration - position)))
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.secondary)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                NowPlayingTimeLabels(
+                    elapsedSeconds: elapsedWholeSeconds,
+                    remainingSeconds: remainingWholeSeconds
+                )
+                .equatable()
             }
         }
+    }
+}
+
+private struct NowPlayingTimeLabels: View, Equatable {
+    let elapsedSeconds: Int
+    let remainingSeconds: Int
+
+    var body: some View {
+        HStack {
+            Text(timeString(Double(elapsedSeconds)))
+            Spacer()
+            Text("−" + timeString(Double(remainingSeconds)))
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundColor(.secondary)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

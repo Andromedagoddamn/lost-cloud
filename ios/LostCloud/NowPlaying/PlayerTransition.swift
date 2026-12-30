@@ -21,9 +21,11 @@ struct PlayerTransition: View {
     @ScaledMetric(relativeTo: .callout) private var scaledArtistSize: CGFloat = 16
 
     @StateObject private var haptics = PlayerTransitionHaptics()
-    @State private var progress: CGFloat = 0
+    @StateObject private var transition = PlayerTransitionDriver()
     @GestureState private var dragTouchActive = false
     @State private var dragStart: CGFloat?
+    @State private var dragOriginProgress: CGFloat = 0
+    @State private var dragWasRegrab = false
     @State private var dragTrackID: String?
     @State private var dragDismissedKeyboard = false
     @State private var artistTrack: Track?
@@ -41,6 +43,7 @@ struct PlayerTransition: View {
     @State private var shareTemporaryDirectory: URL?
     @State private var paletteEntry: (key: String, palette: ArtworkPalette)?
     @State private var lastReportedExpanded = false
+    @State private var lastTargetExpanded = false
 
     private struct PendingPage {
         let id = UUID()
@@ -71,9 +74,6 @@ struct PlayerTransition: View {
     }
 
     private func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
-    private var transitionAnimation: Animation {
-        reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.48, dampingFraction: 0.86)
-    }
 
     var body: some View {
         GeometryReader { geo in
@@ -86,9 +86,12 @@ struct PlayerTransition: View {
                     width: miniFrame.width,
                     height: miniFrame.height
                 )
-                let p = min(1, max(0, progress))
+                let p = min(1, max(0, transition.progress))
+                let transitioning = transition.isTransitioning
                 let draggingMini = dragStart == 0
                 let draggingExpanded = dragStart == 1
+                let keepExpanded = transitioning || p > 0.001
+                let keepMini = transitioning || p < 0.999
                 let compactScreen = size.height < 640 || size.width < 360
                 let expandedTitleSize = min(compactScreen ? 25 : 28, max(19, scaledTitleSize))
                 let expandedArtistSize = min(compactScreen ? 18 : 20, max(14, scaledArtistSize))
@@ -127,20 +130,27 @@ struct PlayerTransition: View {
                 let miniTextX = miniArtX + 22 + 10
                 let miniTextWidth = max(40, miniPlayRight - miniPlayWidth - 8 - miniTextX)
 
-                let artScale = mix(44 / max(1, artSize), 1.0, p)
-                let textScale = mix(miniTitleSize / max(1, expandedTitleSize), 1.0, p)
+                let miniArtScale = 44 / max(1, artSize)
+                let artScale = mix(miniArtScale, 1.0, p)
+                let coverCorner = mix(8, 22, p) / max(0.05, artScale)
+                let miniTextScale = miniTitleSize / max(1, expandedTitleSize)
+                let textScale = mix(miniTextScale, 1.0, p)
                 let currentTextWidth = mix(miniTextWidth, detailWidth, p)
                 let currentTextX = mix(miniTextX + miniTextWidth / 2, detailX, p)
                 let currentTitleY = mix(miniCenterY - 1, layout.titleY, p)
                 let showCurtainMask = p > 0.85 && abs(miniOffset) > 0.5
 
-                let expandedHit = p > 0.95 || draggingExpanded
-                let miniHit = p < 0.5 || draggingMini
-                let playHit = p < 0.1 || draggingMini
-                let artistHit = p > 0.5 || draggingExpanded
-                let currentArtSize = mix(44, artSize, p)
+                let miniOpacity = max(0, min(1, 1 - p * 2.0))
+                let playOpacity = max(0, min(1, 1 - p * 2.2))
+                let expandedOpacity = max(0, min(1, (p - 0.45) / 0.55))
+
+                let expandedHit = !transitioning && p > 0.95 || draggingExpanded
+                let miniHit = !transitioning && p < 0.5 || draggingMini
+                let playHit = !transitioning && p < 0.1 || draggingMini
+                let artistHit = !transitioning && p > 0.5 || draggingExpanded
                 let uiActive = scenePhase == .active
-                let settled = (p < 0.01 || p > 0.99) && !dragTouchActive && abs(miniOffset) < 0.5
+                let freezeMarqueeLayout = transitioning || (p > 0.001 && p < 0.999)
+                let settled = !transitioning && (p <= 0.001 || p >= 0.999) && !dragTouchActive && abs(miniOffset) < 0.5 && pendingPage == nil
                 let marqueeActive = isPhasePlaying && settled && uiActive
 
                 let artworkURLs = ArtworkLoader.urls(for: track, library: library, player: player)
@@ -153,7 +163,7 @@ struct PlayerTransition: View {
                 let showMiniErrorSubtitle = isPhaseFailed && p < 0.35
 
                 ZStack {
-                    if p > 0.01 || draggingExpanded {
+                    if keepExpanded {
                         ZStack {
                             Color(uiColor: .lostCloudCanvas)
                             PlayerAmbientBackground(
@@ -166,9 +176,12 @@ struct PlayerTransition: View {
                             .accessibilityHidden(true)
                         }
                         .contentShape(Rectangle())
-                        .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
-                            if expanded { setExpanded(false, tapped: true) }
-                        })
+                        .gesture(
+                            dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
+                                if expanded { setExpanded(false, tapped: true) }
+                            },
+                            including: (expandedHit || transitioning) ? .all : .none
+                        )
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Свернуть плеер")
                         .accessibilityAddTraits(.isButton)
@@ -178,14 +191,21 @@ struct PlayerTransition: View {
                         .opacity(p)
                     }
 
-                    if p < 0.01, miniOffset != 0,
+                    if p < 0.25, abs(miniOffset) > 0.1,
                        let neighbor = player.swipeNeighbor(forward: miniOffset < 0) {
                         let neighborURLs = ArtworkLoader.urls(for: neighbor, library: library, player: player)
                         MiniNeighborCard(
                             track: neighbor,
                             artworkLocal: neighborURLs.local,
                             artworkRemote: neighborURLs.remote,
-                            playing: isPhasePlaying
+                            playing: isPhasePlaying,
+                            loading: isPhaseLoading,
+                            failed: isPhaseFailed,
+                            showSpinner: player.showsLoadingIndicator,
+                            titleSize: miniTitleSize,
+                            artistSize: expandedArtistSize * miniTextScale,
+                            lineSpacing: 4 * miniTextScale,
+                            playWidth: miniPlayWidth
                         )
                         .frame(width: miniWidth, height: miniHeight)
                         .position(x: miniCenterX + miniOffset + (miniOffset < 0 ? size.width : -size.width), y: miniCenterY)
@@ -193,7 +213,7 @@ struct PlayerTransition: View {
                         .accessibilityHidden(true)
                     }
 
-                    if p < 0.99 || draggingMini {
+                    if keepMini {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(.regularMaterial)
                             .overlay(alignment: .bottom) {
@@ -201,7 +221,7 @@ struct PlayerTransition: View {
                                     player: player,
                                     trackID: track.id,
                                     clock: player.clock,
-                                    isVisible: p < 0.46
+                                    isVisible: !transitioning && p < 0.01
                                 )
                                 .id(track.id)
                                 .allowsHitTesting(false)
@@ -210,11 +230,11 @@ struct PlayerTransition: View {
                             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .frame(width: miniWidth, height: miniHeight)
                             .scaleEffect(1 + 0.03 * p)
-                            .opacity(max(0, 1 - p * 2.2))
+                            .opacity(miniOpacity)
                             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .gesture(
                                 dragGesture(height: size.height) { _ in setExpanded(true, tapped: true) },
-                                including: miniHit ? .all : .none
+                                including: (miniHit || transitioning) ? .all : .none
                             )
                             .accessibilityAction { setExpanded(true, tapped: true) }
                             .accessibilityLabel("Открыть плеер")
@@ -241,10 +261,12 @@ struct PlayerTransition: View {
                                         artworkLocal: neighborURLs.local,
                                         artworkRemote: neighborURLs.remote,
                                         size: artSize,
+                                        corner: 22,
                                         progress: 1,
                                         isCurrent: false,
                                         phase: .idle,
                                         showsLoadingIndicator: false,
+                                        transitioning: transitioning,
                                         reduceMotion: reduceMotion
                                     )
                                     .position(x: artX + miniOffset + (forward ? coverPageWidth : -coverPageWidth), y: artY)
@@ -253,13 +275,12 @@ struct PlayerTransition: View {
                                 }
                             }
                         }
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        RoundedRectangle(cornerRadius: coverCorner, style: .continuous)
                             .fill(Color.black)
                             .frame(width: artSize, height: artSize)
                             .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
                             .opacity(p)
                             .scaleEffect(artScale)
-                            .frame(width: currentArtSize, height: currentArtSize)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
 
                         NowPlayingCover(
@@ -267,14 +288,15 @@ struct PlayerTransition: View {
                             artworkLocal: artworkURLs.local,
                             artworkRemote: artworkURLs.remote,
                             size: artSize,
+                            corner: coverCorner,
                             progress: p,
                             isCurrent: true,
                             phase: player.phase,
                             showsLoadingIndicator: player.showsLoadingIndicator,
+                            transitioning: transitioning,
                             reduceMotion: reduceMotion
                         )
                         .scaleEffect(artScale)
-                        .frame(width: currentArtSize, height: currentArtSize)
                         .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
                     }
                     .frame(width: size.width, height: size.height)
@@ -289,14 +311,17 @@ struct PlayerTransition: View {
                         strength: curtainStrength
                     ))
 
-                    if expandedHit {
+                    if keepExpanded {
                         Color.clear
                             .frame(width: artSize, height: artSize)
                             .contentShape(Rectangle())
-                            .gesture(dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
-                                if expanded { handlePrimaryAction(for: track) }
-                                else { setExpanded(true, tapped: true) }
-                            })
+                            .gesture(
+                                dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
+                                    if expanded { handlePrimaryAction(for: track) }
+                                    else { setExpanded(true, tapped: true) }
+                                },
+                                including: (expandedHit || transitioning) ? .all : .none
+                            )
                             .accessibilityLabel(primaryControlLabel)
                             .accessibilityValue(isPhaseLoading ? "Загрузка" : "")
                             .accessibilityAddTraits(.isButton)
@@ -310,6 +335,8 @@ struct PlayerTransition: View {
                                 AppHaptics.lightImpact()
                                 player.previous()
                             }
+                            .allowsHitTesting(expandedHit)
+                            .accessibilityHidden(!expandedHit)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
                     }
 
@@ -320,7 +347,7 @@ struct PlayerTransition: View {
                             font: .system(size: expandedTitleSize, weight: .bold),
                             active: marqueeActive,
                             lineLimitWhenStatic: reduceMotion && p > 0.8 && !layout.wide ? 2 : 1,
-                            freezeLayout: progress > 0.001 && progress < 0.999
+                            freezeLayout: freezeMarqueeLayout
                         )
                         .allowsHitTesting(false)
 
@@ -341,7 +368,7 @@ struct PlayerTransition: View {
                             .accessibilityHint(p > 0.5 ? "Открыть страницу исполнителя" : "")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction {
-                                if progress > 0.5 { artistTrack = track }
+                                if p > 0.5 { artistTrack = track }
                                 else { setExpanded(true, tapped: true) }
                             }
                     }
@@ -352,7 +379,7 @@ struct PlayerTransition: View {
                     .accessibilityHidden(p < 0.5)
                     .position(x: currentTextX + miniOffset * (1 - p), y: currentTitleY)
 
-                    if playHit || p < 0.35 {
+                    if keepMini {
                         PlayerControlGlyph(
                             playing: isPhasePlaying,
                             loading: isPhaseLoading,
@@ -365,19 +392,19 @@ struct PlayerTransition: View {
                         .contentShape(Rectangle())
                         .gesture(
                             dragGesture(height: size.height) { _ in handlePrimaryAction(for: track) },
-                            including: playHit ? .all : .none
+                            including: (playHit || transitioning) ? .all : .none
                         )
                         .accessibilityRepresentation {
                             Button(primaryControlLabel) { handlePrimaryAction(for: track) }
                                 .accessibilityValue(isPhaseLoading ? "Загрузка" : "")
                         }
-                        .opacity(max(0, 1 - p * 3))
+                        .opacity(playOpacity)
                         .allowsHitTesting(playHit)
                         .accessibilityHidden(p >= 0.1)
                         .position(x: miniPlayX + miniOffset * (1 - p), y: miniCenterY)
                     }
 
-                    if p > 0.01 || draggingExpanded {
+                    if keepExpanded {
                         Group {
                             NowPlayingTopBar(
                                 sleepTimer: player.sleepTimer,
@@ -401,7 +428,7 @@ struct PlayerTransition: View {
                                 player: player,
                                 trackID: track.id,
                                 clock: player.clock,
-                                isVisible: p > 0.65
+                                isVisible: !transitioning && p > 0.99
                             )
                             .id(track.id)
                             .frame(width: detailWidth)
@@ -421,12 +448,13 @@ struct PlayerTransition: View {
                             .position(x: detailX, y: layout.transportY)
 
                             NowPlayingExtrasRow(
+                                track: track,
+                                library: library,
                                 shuffle: player.shuffle,
                                 repeatMode: player.repeatMode,
                                 preparingShare: preparingShare,
                                 width: detailWidth,
                                 onOpenLyrics: { openLyrics(chooseProvider: $0) },
-                                onOpenQueue: { showingQueue = true },
                                 onToggleShuffle: { player.shuffle.toggle() },
                                 onCycleRepeat: { player.repeatMode = player.repeatMode.next },
                                 onShareFile: { shareFile(track) },
@@ -434,9 +462,9 @@ struct PlayerTransition: View {
                             )
                             .position(x: detailX, y: layout.extrasY)
                         }
-                        .opacity(max(0, (p - 0.65) / 0.35))
-                        .allowsHitTesting(p > 0.95)
-                        .accessibilityHidden(p < 0.95)
+                        .opacity(expandedOpacity)
+                        .allowsHitTesting(!transitioning && p > 0.95)
+                        .accessibilityHidden(transitioning || p < 0.95)
                     }
                 }
                 .frame(width: size.width, height: size.height)
@@ -479,26 +507,59 @@ struct PlayerTransition: View {
                 .onChange(of: player.current?.id) { id in
                     if let page = pendingPage, page.from != id { finishPage(page) }
                     if id == nil {
-                        progress = 0
+                        lastTargetExpanded = false
+                        transition.snap(to: 0)
                         syncExpanded(false)
                     }
+                }
+                .onChange(of: scenePhase) { newPhase in
+                    guard newPhase == .background, transition.isTransitioning else { return }
+                    let targetExpanded = lastTargetExpanded
+                    dragStart = nil
+                    dragWasRegrab = false
+                    dragDismissedKeyboard = false
+                    if dragHapticsActive { haptics.endDrag() }
+                    dragHapticsActive = false
+                    miniOffset = 0
+                    transition.snap(to: targetExpanded ? 1 : 0)
+                    syncExpanded(targetExpanded)
                 }
                 .onChange(of: dragTouchActive) { active in
                     guard !active else { return }
                     DispatchQueue.main.async {
                         guard !dragTouchActive, let start = dragStart else { return }
+                        let target = dragWasRegrab ? (transition.progress >= 0.5 ? CGFloat(1) : 0) : start
+                        let targetExpanded = target >= 0.5
                         dragStart = nil
+                        dragWasRegrab = false
                         dragDismissedKeyboard = false
                         if dragHapticsActive { haptics.endDrag() }
                         dragHapticsActive = false
-                        syncExpanded(start == 1)
-                        withAnimation(transitionAnimation) {
-                            progress = start
+                        lastTargetExpanded = targetExpanded
+                        if abs(miniOffset) > 0.1 {
+                            withAnimation(reduceMotion ? .easeInOut(duration: 0.12) : .easeOut(duration: 0.22)) {
+                                miniOffset = 0
+                            }
+                        } else {
                             miniOffset = 0
+                        }
+                        transition.settle(
+                            to: target,
+                            time: Date().timeIntervalSinceReferenceDate,
+                            reduceMotion: reduceMotion
+                        ) { expanded in
+                            syncExpanded(expanded)
                         }
                     }
                 }
                 .onDisappear {
+                    let targetExpanded = lastTargetExpanded
+                    dragStart = nil
+                    dragWasRegrab = false
+                    dragDismissedKeyboard = false
+                    miniOffset = 0
+                    transition.snap(to: targetExpanded ? 1 : 0)
+                    syncExpanded(targetExpanded)
                     haptics.endDrag()
                     shareTask?.cancel()
                     shareTask = nil
@@ -507,7 +568,8 @@ struct PlayerTransition: View {
         }
         .onChange(of: player.current == nil) { empty in
             if empty {
-                progress = 0
+                lastTargetExpanded = false
+                transition.snap(to: 0)
                 syncExpanded(false)
             }
         }
@@ -522,20 +584,34 @@ struct PlayerTransition: View {
             .onChanged { value in
                 if dragStart == nil {
                     if let page = pendingPage { finishPage(page) }
+                    let currentProgress = transition.progress
+                    dragWasRegrab = transition.phase == .settling
+                    dragOriginProgress = currentProgress
                     dragTrackID = player.current?.id
-                    dragStart = progress < 0.5 ? 0 : 1
+                    dragStart = currentProgress < 0.5 ? 0 : 1
                     dragDismissedKeyboard = false
                     furthestDrag = 0
                     touchBeganAt = value.time
+                    transition.beginDrag()
                 }
                 guard let start = dragStart else { return }
                 furthestDrag = max(furthestDrag, hypot(value.translation.width, value.translation.height))
-                let metrics = dragMetrics(height: height, start: start, coverPageWidth: coverPageWidth)
+                let metrics = dragMetrics(
+                    height: height,
+                    start: start,
+                    coverPageWidth: coverPageWidth,
+                    regrab: dragWasRegrab
+                )
                 let motion = metrics.motion(for: value.translation)
-                let limit = metrics.pageWidth * (player.swipeNeighbor(forward: motion.width < 0) == nil ? 0.12 : 1)
-                miniOffset = min(limit, max(-limit, motion.width))
-                progress = min(1, max(0, start - motion.height / metrics.verticalDistance))
-                if start == 0, progress > 0.08, !dragDismissedKeyboard {
+                if !dragWasRegrab {
+                    let limit = metrics.pageWidth * (player.swipeNeighbor(forward: motion.width < 0) == nil ? 0.12 : 1)
+                    miniOffset = min(limit, max(-limit, motion.width))
+                } else {
+                    miniOffset = 0
+                }
+                let nextProgress = min(1, max(0, dragOriginProgress - motion.height / metrics.verticalDistance))
+                transition.updateDrag(progress: nextProgress, time: value.time.timeIntervalSinceReferenceDate)
+                if start == 0, nextProgress > 0.08, !dragDismissedKeyboard {
                     dragDismissedKeyboard = true
                     dismissKeyboard()
                 }
@@ -544,7 +620,7 @@ struct PlayerTransition: View {
                         haptics.beginDrag(expanded: start == 1)
                         dragHapticsActive = true
                     }
-                    haptics.updateDrag(progress: progress)
+                    haptics.updateDrag(progress: nextProgress)
                 } else if dragHapticsActive {
                     haptics.endDrag()
                     dragHapticsActive = false
@@ -552,36 +628,67 @@ struct PlayerTransition: View {
             }
             .onEnded { value in
                 guard let start = dragStart else { return }
+                let wasRegrab = dragWasRegrab
+                let originProgress = dragOriginProgress
                 dragStart = nil
+                dragWasRegrab = false
                 dragDismissedKeyboard = false
                 if dragHapticsActive { haptics.endDrag() }
                 dragHapticsActive = false
 
-                let metrics = dragMetrics(height: height, start: start, coverPageWidth: coverPageWidth)
+                let metrics = dragMetrics(
+                    height: height,
+                    start: start,
+                    coverPageWidth: coverPageWidth,
+                    regrab: wasRegrab
+                )
                 let expanded = start == 1
+                let releaseTime = value.time.timeIntervalSinceReferenceDate
                 guard player.current?.id == dragTrackID else {
-                    syncExpanded(expanded)
-                    withAnimation(transitionAnimation) {
-                        miniOffset = 0
-                        progress = start
+                    lastTargetExpanded = expanded
+                    settleMiniOffsetToZero()
+                    transition.settle(to: start, time: releaseTime, reduceMotion: reduceMotion) { finalExpanded in
+                        syncExpanded(finalExpanded)
                     }
                     return
                 }
                 let travel = max(furthestDrag, hypot(value.translation.width, value.translation.height))
-                if travel < 8, value.time.timeIntervalSince(touchBeganAt) < 0.35, let tap {
-                    withAnimation(transitionAnimation) {
-                        miniOffset = 0
-                        progress = start
+                if !wasRegrab, travel < 8, value.time.timeIntervalSince(touchBeganAt) < 0.35, let tap {
+                    settleMiniOffsetToZero()
+                    transition.settle(to: start, time: releaseTime, reduceMotion: reduceMotion, initialVelocity: 0) { finalExpanded in
+                        syncExpanded(finalExpanded)
                     }
                     tap(expanded)
+                    return
+                }
+
+                if wasRegrab {
+                    let projected = metrics.motion(for: value.predictedEndTranslation)
+                    let projectedProgress = min(1, max(0, originProgress - projected.height / metrics.verticalDistance))
+                    let targetExpanded = projectedProgress >= 0.5
+                    lastTargetExpanded = targetExpanded
+                    settleMiniOffsetToZero()
+                    transition.settle(
+                        to: targetExpanded ? 1 : 0,
+                        time: releaseTime,
+                        reduceMotion: reduceMotion
+                    ) { finalExpanded in
+                        syncExpanded(finalExpanded)
+                    }
                     return
                 }
 
                 let outcome = metrics.outcome(translation: value.translation, predicted: value.predictedEndTranslation)
                 if case .page(let forward) = outcome,
                    let neighbor = player.swipeNeighbor(forward: forward) {
-                    syncExpanded(expanded)
-                    settlePage(forward: forward, width: metrics.pageWidth, expanded: expanded, expectedID: neighbor.id)
+                    lastTargetExpanded = expanded
+                    settlePage(
+                        forward: forward,
+                        width: metrics.pageWidth,
+                        expanded: expanded,
+                        releaseTime: releaseTime,
+                        expectedID: neighbor.id
+                    )
                 } else {
                     let targetExpanded: Bool
                     if case .toggle = outcome {
@@ -589,30 +696,59 @@ struct PlayerTransition: View {
                     } else {
                         targetExpanded = expanded
                     }
-                    syncExpanded(targetExpanded)
-                    withAnimation(transitionAnimation) {
-                        miniOffset = 0
-                        progress = targetExpanded ? 1 : 0
+                    lastTargetExpanded = targetExpanded
+                    settleMiniOffsetToZero()
+                    transition.settle(
+                        to: targetExpanded ? 1 : 0,
+                        time: releaseTime,
+                        reduceMotion: reduceMotion
+                    ) { finalExpanded in
+                        syncExpanded(finalExpanded)
                     }
                 }
             }
     }
 
-    private func dragMetrics(height: CGFloat, start: CGFloat, coverPageWidth: CGFloat?) -> PlayerDragMetrics {
+    private func settleMiniOffsetToZero() {
+        if abs(miniOffset) > 0.1 {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.12) : .easeOut(duration: 0.22)) {
+                miniOffset = 0
+            }
+        } else {
+            miniOffset = 0
+        }
+    }
+
+    private func dragMetrics(height: CGFloat, start: CGFloat, coverPageWidth: CGFloat?, regrab: Bool) -> PlayerDragMetrics {
         PlayerDragMetrics(
             expanded: start == 1,
-            allowsPaging: start == 0 || coverPageWidth != nil,
+            allowsPaging: !regrab && (start == 0 || coverPageWidth != nil),
             pageWidth: start == 1 ? coverPageWidth ?? miniFrame.width : miniFrame.width,
-            verticalDistance: max(160, height * 0.54)
+            verticalDistance: max(160, height * 0.54),
+            bidirectionalVertical: regrab
         )
     }
 
-    private func settlePage(forward: Bool, width: CGFloat, expanded: Bool, expectedID: String) {
+    private func settlePage(
+        forward: Bool,
+        width: CGFloat,
+        expanded: Bool,
+        releaseTime: TimeInterval,
+        expectedID: String
+    ) {
         let page = PendingPage(from: player.current?.id, to: expectedID, forward: forward)
         pendingPage = page
         let duration = reduceMotion ? 0.12 : 0.22
+        // Settle any diagonal vertical drift smoothly instead of snapping cover scale by ~46 pt.
+        transition.settle(
+            to: expanded ? 1 : 0,
+            time: releaseTime,
+            reduceMotion: true,
+            initialVelocity: 0
+        ) { finalExpanded in
+            syncExpanded(finalExpanded)
+        }
         withAnimation(.easeOut(duration: duration)) {
-            progress = expanded ? 1 : 0
             miniOffset = forward ? -width : width
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { finishPage(page) }
@@ -697,12 +833,19 @@ struct PlayerTransition: View {
         if tapped {
             if expanded { haptics.playOpen() } else { haptics.playClose() }
         }
-        syncExpanded(expanded)
-        withAnimation(transitionAnimation) { progress = expanded ? 1 : 0 }
+        if expanded && !lastReportedExpanded { dismissKeyboard() }
+        lastTargetExpanded = expanded
+        transition.settle(
+            to: expanded ? 1 : 0,
+            time: Date().timeIntervalSinceReferenceDate,
+            reduceMotion: reduceMotion,
+            initialVelocity: 0
+        ) { finalExpanded in
+            syncExpanded(finalExpanded)
+        }
     }
 
     private func syncExpanded(_ expanded: Bool) {
-        if expanded { dismissKeyboard() }
         guard lastReportedExpanded != expanded else { return }
         lastReportedExpanded = expanded
         if router.playerExpanded != expanded {

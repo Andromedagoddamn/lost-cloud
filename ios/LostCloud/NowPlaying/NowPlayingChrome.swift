@@ -61,9 +61,16 @@ struct MiniNeighborCard: View {
     let artworkLocal: URL?
     let artworkRemote: URL?
     let playing: Bool
+    let loading: Bool
+    let failed: Bool
+    let showSpinner: Bool
+    let titleSize: CGFloat
+    let artistSize: CGFloat
+    let lineSpacing: CGFloat
+    let playWidth: CGFloat
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
             DirectTrackArtwork(
                 trackID: track.id,
                 local: artworkLocal,
@@ -72,14 +79,33 @@ struct MiniNeighborCard: View {
                 corner: 8
             )
             .equatable()
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.system(size: 15, weight: .bold)).lineLimit(1)
-                Text(track.artist).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary).lineLimit(1)
+            .padding(.leading, 12)
+
+            VStack(alignment: .leading, spacing: lineSpacing) {
+                Text(track.title)
+                    .font(.system(size: titleSize, weight: .bold))
+                    .lineLimit(1)
+                Text(track.artist)
+                    .font(.system(size: artistSize, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
-            PlayPauseGlyph(playing: playing).frame(width: 22, height: 22).frame(width: 40, height: 44)
+            .padding(.leading, 10)
+            .padding(.trailing, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .offset(y: -1)
+
+            PlayerControlGlyph(
+                playing: playing,
+                loading: loading,
+                failed: failed,
+                showSpinner: showSpinner,
+                glyphSize: 22
+            )
+            .frame(width: 60, height: 60)
+            .frame(width: playWidth, height: 60, alignment: .trailing)
+            .padding(.trailing, 4)
         }
-        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }

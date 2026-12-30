@@ -48,6 +48,7 @@
 		A10000000000000000000126 /* NowPlayingProgressViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012A /* NowPlayingProgressViews.swift */; };
 		A10000000000000000000127 /* PlayerMarqueeText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012B /* PlayerMarqueeText.swift */; };
 		A10000000000000000000128 /* PlayerTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012C /* PlayerTransition.swift */; };
+		A10000000000000000000148 /* PlayerTransitionDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000014C /* PlayerTransitionDriver.swift */; };
 		A10000000000000000000129 /* PlayerTransitionHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012D /* PlayerTransitionHaptics.swift */; };
 		A1000000000000000000012A /* AudioRanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012E /* AudioRanges.swift */; };
 		A1000000000000000000012B /* AudioShareExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000012F /* AudioShareExporter.swift */; };
@@ -126,6 +127,7 @@
 		A2000000000000000000012A /* NowPlayingProgressViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingProgressViews.swift; sourceTree = "<group>"; };
 		A2000000000000000000012B /* PlayerMarqueeText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerMarqueeText.swift; sourceTree = "<group>"; };
 		A2000000000000000000012C /* PlayerTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransition.swift; sourceTree = "<group>"; };
+		A2000000000000000000014C /* PlayerTransitionDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransitionDriver.swift; sourceTree = "<group>"; };
 		A2000000000000000000012D /* PlayerTransitionHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerTransitionHaptics.swift; sourceTree = "<group>"; };
 		A2000000000000000000012E /* AudioRanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRanges.swift; sourceTree = "<group>"; };
 		A2000000000000000000012F /* AudioShareExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioShareExporter.swift; sourceTree = "<group>"; };
@@ -284,6 +286,7 @@
 				A2000000000000000000012A /* NowPlayingProgressViews.swift */,
 				A2000000000000000000012B /* PlayerMarqueeText.swift */,
 				A2000000000000000000012C /* PlayerTransition.swift */,
+				A2000000000000000000014C /* PlayerTransitionDriver.swift */,
 				A2000000000000000000012D /* PlayerTransitionHaptics.swift */,
 			);
 			path = NowPlaying;
@@ -454,6 +457,7 @@
 				A10000000000000000000126 /* NowPlayingProgressViews.swift in Sources */,
 				A10000000000000000000127 /* PlayerMarqueeText.swift in Sources */,
 				A10000000000000000000128 /* PlayerTransition.swift in Sources */,
+				A10000000000000000000148 /* PlayerTransitionDriver.swift in Sources */,
 				A10000000000000000000129 /* PlayerTransitionHaptics.swift in Sources */,
 				A1000000000000000000012A /* AudioRanges.swift in Sources */,
 				A1000000000000000000012B /* AudioShareExporter.swift in Sources */,
@@ -491,8 +495,8 @@
 /* Begin XCBuildConfiguration section */
 		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug; };
 		A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {GCC_OPTIMIZATION_LEVEL = 3; CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.4; SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_VERSION = 5.0; }; name = Release; };
-		A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 38; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.21; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-		A80000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {GCC_OPTIMIZATION_LEVEL = 3; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 38; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.21; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 39; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.22; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		A80000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {GCC_OPTIMIZATION_LEVEL = 3; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 39; SWIFT_OBJC_BRIDGING_HEADER = "LostCloud/EqualizerBridge.h"; CLANG_ENABLE_OBJC_ARC = YES; OTHER_LDFLAGS = ("$(inherited)", "-framework", MediaToolbox,); DEVELOPMENT_LANGUAGE = ru; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LostCloud/Info.plist; MARKETING_VERSION = 2.22; PRODUCT_BUNDLE_IDENTIFIER = com.example.lostcloud; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
