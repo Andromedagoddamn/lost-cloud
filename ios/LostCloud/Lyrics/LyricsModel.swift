@@ -630,10 +630,77 @@ private final class TimedLyricsXML: NSObject, XMLParserDelegate {
     }
 }
 
-struct CachedTrackLyrics: Codable, Equatable {
+struct CachedTrackLyrics: Codable, Equatable, Sendable {
     var providerID: String
     var document: LyricsDocument
     var savedAt: Date
+}
+
+/// Pure Foundation staged best-lyrics selector: queries primary providers first,
+/// stops early if synchronized lyrics are found, and otherwise queries the remaining
+/// providers to pick the highest `qualityRank` document.
+enum LyricsBestSelection {
+    static func fetchBest<Provider: Hashable & Sendable>(
+        primary: [Provider],
+        all: [Provider],
+        providerID: @Sendable (Provider) -> String,
+        fetch: @escaping @Sendable (Provider) async throws -> LyricsDocument?
+    ) async -> CachedTrackLyrics? {
+        var bestProvider: Provider?
+        var bestDocument: LyricsDocument?
+        var bestRank = 0
+
+        func consider(_ provider: Provider, _ document: LyricsDocument?) {
+            guard let document, !document.lines.isEmpty else { return }
+            let rank = document.qualityRank
+            if bestProvider == nil || rank > bestRank {
+                bestProvider = provider
+                bestDocument = document
+                bestRank = rank
+            }
+        }
+
+        await queryBatch(primary, fetch: fetch, onResult: consider)
+        guard !Task.isCancelled else { return nil }
+
+        if bestDocument?.synchronized != true {
+            let primarySet = Set(primary)
+            let remaining = all.filter { !primarySet.contains($0) }
+            if !remaining.isEmpty {
+                await queryBatch(remaining, fetch: fetch, onResult: consider)
+                guard !Task.isCancelled else { return nil }
+            }
+        }
+
+        guard let provider = bestProvider, let document = bestDocument else { return nil }
+        return CachedTrackLyrics(providerID: providerID(provider), document: document, savedAt: Date())
+    }
+
+    private static func queryBatch<Provider: Sendable>(
+        _ providers: [Provider],
+        fetch: @escaping @Sendable (Provider) async throws -> LyricsDocument?,
+        onResult: (Provider, LyricsDocument?) -> Void
+    ) async {
+        guard !providers.isEmpty else { return }
+        await withTaskGroup(of: (Provider, LyricsDocument?).self) { group in
+            for provider in providers {
+                group.addTask {
+                    do {
+                        return (provider, try await fetch(provider))
+                    } catch {
+                        return (provider, nil)
+                    }
+                }
+            }
+            for await (provider, document) in group {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                onResult(provider, document)
+            }
+        }
+    }
 }
 
 /// Lightweight on-disk LRU cache for lyrics so songs open instantaneously across app launches
@@ -653,6 +720,35 @@ final class LyricsDiskStore: @unchecked Sendable {
         try? folder.setResourceValues(values)
     }
 
+    static func read(from url: URL) -> CachedTrackLyrics? {
+        guard let data = try? Data(contentsOf: url),
+              let entry = try? JSONDecoder().decode(CachedTrackLyrics.self, from: data),
+              !entry.document.lines.isEmpty else { return nil }
+        return entry
+    }
+
+    static func loadAsync(from url: URL) async -> CachedTrackLyrics? {
+        await Task.detached(priority: .userInitiated) {
+            Self.read(from: url)
+        }.value
+    }
+
+    @discardableResult
+    static func write(_ entry: CachedTrackLyrics, to url: URL) -> Bool {
+        guard !entry.document.lines.isEmpty,
+              let data = try? JSONEncoder().encode(entry) else { return false }
+        do {
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: url, options: .atomic)
+            #endif
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func fileURL(for trackID: String) -> URL {
         // Stable FNV-1a 64-bit hex filename avoids CryptoKit dependency in pure Foundation tests.
         var hash: UInt64 = 14695981039346656037
@@ -665,9 +761,7 @@ final class LyricsDiskStore: @unchecked Sendable {
 
     private func readEntryOnQueue(for trackID: String) -> (CachedTrackLyrics, URL)? {
         let url = fileURL(for: trackID)
-        guard let data = try? Data(contentsOf: url),
-              let entry = try? JSONDecoder().decode(CachedTrackLyrics.self, from: data),
-              !entry.document.lines.isEmpty else { return nil }
+        guard let entry = Self.read(from: url) else { return nil }
         return (entry, url)
     }
 

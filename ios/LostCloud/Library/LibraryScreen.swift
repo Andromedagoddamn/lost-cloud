@@ -400,15 +400,16 @@ struct LibraryScreen: View {
                 isSelected: isSelected,
                 animateSelection: true
             )
-            .overlay(alignment: .leading) {
-                if isSelecting, let index = displayedIndex[track.id] {
-                    RangeTarget(drag: rangeDrag, index: index) {
-                        guard isSelecting, displayed.indices.contains(index),
-                              displayed[index].id == track.id else { return nil }
-                        return (TrackRangeSelection(tracks: displayed, anchor: index, original: selectedIDs), $selectedIDs)
+            .overlayPreferenceValue(SelectionIndicatorBounds.self) { indicator in
+                if isSelecting, let indicator, let index = displayedIndex[track.id] {
+                    GeometryReader { proxy in
+                        RangeTarget(drag: rangeDrag, index: index) {
+                            guard isSelecting, displayed.indices.contains(index),
+                                  displayed[index].id == track.id else { return nil }
+                            return (TrackRangeSelection(tracks: displayed, anchor: index, original: selectedIDs), $selectedIDs)
+                        }
+                        .frame(width: proxy[indicator].width + TrackRowCell.spacing, height: proxy.size.height)
                     }
-                    .frame(width: 44, height: 44)
-                    .offset(x: -11)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }

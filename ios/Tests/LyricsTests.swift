@@ -192,6 +192,77 @@ private func testNormalizedUnsortedAndAsyncLoad() async {
     check(loaded?.document == normalized, "Async disk load matches saved document")
 }
 
+private func testOfflineLyricsFileRoundTripAndBestSelection() async {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lc-lyrics-offline-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let lyricsFile = dir.appendingPathComponent("lyrics.json")
+    let syncedDoc = LyricsDocument(lines: [
+        LyricLine(time: 4.0, end: 7.0, text: "Saved offline")
+    ])
+    let wordSyncedDoc = LyricsDocument(lines: [
+        LyricLine(time: 4.0, end: 7.0, text: "Word synced", words: [
+            LyricWord(start: 4.0, end: 5.5, text: "Word "),
+            LyricWord(start: 5.5, end: 7.0, text: "synced")
+        ])
+    ])
+    let plainDoc = LyricsDocument(lines: [LyricLine(time: nil, text: "Plain only")])
+
+    let saved = CachedTrackLyrics(providerID: "LRCLIB", document: syncedDoc, savedAt: Date(timeIntervalSince1970: 500))
+    check(LyricsDiskStore.write(saved, to: lyricsFile), "Writing offline lyrics.json should succeed")
+    let reloaded = await LyricsDiskStore.loadAsync(from: lyricsFile)
+    check(reloaded?.providerID == "LRCLIB" && reloaded?.document == syncedDoc, "Offline lyrics.json should round-trip")
+
+    // Empty document must never be written
+    let empty = CachedTrackLyrics(providerID: "LRCLIB", document: LyricsDocument(lines: []), savedAt: Date())
+    check(!LyricsDiskStore.write(empty, to: dir.appendingPathComponent("empty.json")), "Empty lyrics should not be written")
+
+    // Stage 1 finds synced lyrics -> must stop early without querying secondary providers
+    actor Recorder {
+        var queried: [String] = []
+        func record(_ p: String) { queried.append(p) }
+    }
+    let rec1 = Recorder()
+    let best1 = await LyricsBestSelection.fetchBest(
+        primary: ["p1", "p2"],
+        all: ["p1", "p2", "s1", "s2"],
+        providerID: { $0 }
+    ) { provider in
+        await rec1.record(provider)
+        if provider == "p2" { return syncedDoc }
+        return plainDoc
+    }
+    let queried1 = await rec1.queried
+    check(best1?.providerID == "p2" && best1?.document == syncedDoc, "Stage 1 should pick synced over plain")
+    check(!queried1.contains("s1") && !queried1.contains("s2"), "Stage 2 must be skipped when Stage 1 found synced lyrics")
+
+    // Stage 1 only returns plain -> Stage 2 runs and upgrades to word-synced
+    let rec2 = Recorder()
+    let best2 = await LyricsBestSelection.fetchBest(
+        primary: ["p1"],
+        all: ["p1", "s1", "s2"],
+        providerID: { $0 }
+    ) { provider in
+        await rec2.record(provider)
+        switch provider {
+        case "p1": return plainDoc
+        case "s1": return syncedDoc
+        case "s2": return wordSyncedDoc
+        default: return nil
+        }
+    }
+    check(best2?.providerID == "s2" && best2?.document == wordSyncedDoc, "Stage 2 should upgrade plain to word-synced")
+
+    // All providers return nil -> returns nil
+    let best3 = await LyricsBestSelection.fetchBest(
+        primary: ["p1"],
+        all: ["p1", "s1"],
+        providerID: { $0 }
+    ) { _ in nil }
+    check(best3 == nil, "Missing lyrics across all providers should return nil")
+}
+
 @main
 struct LyricsTestsMain {
     static func main() async {
@@ -201,6 +272,7 @@ struct LyricsTestsMain {
         testPlainLyricsStanzasAndSections()
         testDiskCachePersistenceAndEviction()
         await testNormalizedUnsortedAndAsyncLoad()
+        await testOfflineLyricsFileRoundTripAndBestSelection()
         print("LyricsTests OK")
     }
 }

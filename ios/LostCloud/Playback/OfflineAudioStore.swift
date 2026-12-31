@@ -41,6 +41,7 @@ final class OfflineAudioStore: ObservableObject {
         let entries: [String: Entry]
         let audioURLs: [String: URL]
         let artworkURLs: [String: URL]
+        let lyricsURLs: [String: URL]
         let automaticSizes: [String: Int64]
         let lastUse: [String: Date]
     }
@@ -55,6 +56,7 @@ final class OfflineAudioStore: ObservableObject {
     private var entries: [String: Entry] = [:]
     private var audioURLs: [String: URL] = [:]
     private var artworkURLs: [String: URL] = [:]
+    private var lyricsURLs: [String: URL] = [:]
     private var automaticSizes: [String: Int64] = [:]
     private var lastUse: [String: Date] = [:]
     private var downloads: [String: DownloadJob] = [:]
@@ -91,12 +93,14 @@ final class OfflineAudioStore: ObservableObject {
     func reset(for server: URL) {
         loadTask?.cancel()
         for job in downloads.values { job.task.cancel() }
+        LyricsSessionCache.shared.cancelAllPrefetches()
         downloads.removeAll()
         pinnedStreams.removeAll()
         pendingPins.removeAll()
         entries.removeAll()
         audioURLs.removeAll()
         artworkURLs.removeAll()
+        lyricsURLs.removeAll()
         automaticSizes.removeAll()
         lastUse.removeAll()
         offlineIDs.removeAll()
@@ -119,6 +123,28 @@ final class OfflineAudioStore: ObservableObject {
     func isAutomatic(_ track: Track) -> Bool { automaticSizes[track.id] != nil }
     func offlineArtworkURL(for track: Track) -> URL? { artworkURLs[track.id] }
     func offlineAudioURL(for id: String) -> URL? { audioURLs[id] }
+    func offlineLyricsURL(for id: String) -> URL? { lyricsURLs[id] }
+
+    func saveOfflineLyrics(_ lyrics: CachedTrackLyrics, for trackID: String, expectedServer: URL? = nil) {
+        if let expectedServer, serverURL != expectedServer { return }
+        guard isOffline(id: trackID), !lyrics.document.lines.isEmpty else { return }
+        let folder = offlineDirectory.appendingPathComponent(Self.fileKey(trackID), isDirectory: true)
+        let url = folder.appendingPathComponent("lyrics.json")
+        lyricsURLs[trackID] = url
+        ioQueue.async {
+            guard FileManager.default.fileExists(atPath: folder.path) else { return }
+            _ = LyricsDiskStore.write(lyrics, to: url)
+        }
+    }
+
+    func ensureLyrics(for track: Track) {
+        guard isOffline(track), lyricsURLs[track.id] == nil else { return }
+        let targetServer = serverURL
+        let trackID = track.id
+        LyricsSessionCache.shared.prefetch(for: track, hasOfflineLyrics: false) { [weak self] saved in
+            self?.saveOfflineLyrics(saved, for: trackID, expectedServer: targetServer)
+        }
+    }
 
     func touchAutomaticUse(trackID: String, audioURL: URL) {
         guard automaticSizes[trackID] != nil else { return }
@@ -157,6 +183,7 @@ final class OfflineAudioStore: ObservableObject {
 
     private func cancelDownload(for id: String) -> Bool {
         downloads.removeValue(forKey: id)?.task.cancel()
+        LyricsSessionCache.shared.cancelPrefetch(for: id)
         pinnedStreams.removeValue(forKey: id)
         pendingPins.remove(id)
         return downloadingIDs.remove(id) != nil
@@ -202,6 +229,7 @@ final class OfflineAudioStore: ObservableObject {
                 try Task.checkCancellation()
                 if self?.isOffline(track) == true {
                     if !automatic || self?.pendingPins.contains(id) == true { self?.pin(track) }
+                    self?.ensureLyrics(for: track)
                     return
                 }
                 var entry = try await Self.prepareDownload(
@@ -247,6 +275,7 @@ final class OfflineAudioStore: ObservableObject {
                 self.updateOfflineTracks()
                 self.notifyRowState()
                 self.onTrackBecameOffline?(id)
+                self.ensureLyrics(for: track)
             } catch is CancellationError {
                 // Cancelling a download is not an error.
             } catch {
@@ -264,6 +293,7 @@ final class OfflineAudioStore: ObservableObject {
     }
 
     func pin(_ track: Track) {
+        ensureLyrics(for: track)
         guard var entry = entries[track.id], entry.automatic == true else { return }
         entry.automatic = nil
         entries[track.id] = entry
@@ -306,12 +336,14 @@ final class OfflineAudioStore: ObservableObject {
 
         var foldersToDelete: [URL] = []
         for id in targets {
+            LyricsSessionCache.shared.cancelPrefetch(for: id)
             foldersToDelete.append(offlineDirectory.appendingPathComponent(Self.fileKey(id), isDirectory: true))
             automaticSizes.removeValue(forKey: id)
             lastUse.removeValue(forKey: id)
             entries.removeValue(forKey: id)
             audioURLs.removeValue(forKey: id)
             artworkURLs.removeValue(forKey: id)
+            lyricsURLs.removeValue(forKey: id)
             onTrackRemoved?(id)
         }
         automaticBytes = automaticSizes.values.reduce(0, +)
@@ -344,6 +376,7 @@ final class OfflineAudioStore: ObservableObject {
         entries.removeValue(forKey: track.id)
         audioURLs.removeValue(forKey: track.id)
         artworkURLs.removeValue(forKey: track.id)
+        lyricsURLs.removeValue(forKey: track.id)
         onError?(nil)
 
         ioQueue.async {
@@ -374,6 +407,7 @@ final class OfflineAudioStore: ObservableObject {
                     var entries: [String: Entry] = [:]
                     var audioURLs: [String: URL] = [:]
                     var artworkURLs: [String: URL] = [:]
+                    var lyricsURLs: [String: URL] = [:]
                     var autoSizes: [String: Int64] = [:]
                     var used: [String: Date] = [:]
                     let decoder = JSONDecoder()
@@ -396,11 +430,16 @@ final class OfflineAudioStore: ObservableObject {
                         entries[entry.id] = entry
                         audioURLs[entry.id] = audioURL
                         artworkURLs[entry.id] = Self.cachedArtworkURL(entry, folder: folder)
+                        let lyricsFile = folder.appendingPathComponent("lyrics.json")
+                        if Self.fileSize(lyricsFile) > 0 {
+                            lyricsURLs[entry.id] = lyricsFile
+                        }
                     }
                     return ScannedIndex(
                         entries: entries,
                         audioURLs: audioURLs,
                         artworkURLs: artworkURLs,
+                        lyricsURLs: lyricsURLs,
                         automaticSizes: autoSizes,
                         lastUse: used
                     )
@@ -414,6 +453,7 @@ final class OfflineAudioStore: ObservableObject {
                 self.entries[id] = entry
                 if let audio = scanned.audioURLs[id] { self.audioURLs[id] = audio }
                 if let art = scanned.artworkURLs[id] { self.artworkURLs[id] = art }
+                if let lyrics = scanned.lyricsURLs[id] { self.lyricsURLs[id] = lyrics }
                 if let sz = scanned.automaticSizes[id] { self.automaticSizes[id] = sz }
                 if let dt = scanned.lastUse[id] { self.lastUse[id] = dt }
             }

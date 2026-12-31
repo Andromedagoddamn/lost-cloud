@@ -186,12 +186,62 @@ private func testRangeSelection() {
     check(remove.selection(through: 5) == ["0", "4", "9"], "Reverse restores selection")
     check(remove.selection(through: 9) == ["0", "4"], "Downward deselection")
     check(remove.selection(through: -1) == remove.original, "Stale marker")
+    let swept = add.selection(through: 80)
+    let erase = TrackRangeSelection(tracks: tracks, anchor: 80, original: swept)
+    check(erase.selection(through: 5) == ["2", "outside"], "Second gesture can erase the entire selected range")
+    check(erase.selection(through: 79) == swept.subtracting(["79", "80"]), "Retracing an erase restores checks")
+    check(add.selection(through: 5) == add.original.union(["5"]), "Returning to the anchor restores untouched checks")
+}
+
+private func testSelectionColumn() {
+    // The full height of each inset-grouped row is usable, including the
+    // margins above and below its label. The artwork starts at x = 74.
+    let row = CGRect(x: 20, y: 139, width: 700, height: 95)
+    let marker = CGRect(x: 40, y: 154, width: 34, height: 65)
+    let column = TrackRangeSelection.columnFrame(marker: marker, row: row, rightToLeft: false)
+    check(column == CGRect(x: 20, y: 139, width: 54, height: 95), "Cover the full checkmark column")
+    let next = column.offsetBy(dx: 0, dy: row.height)
+    for y in stride(from: row.minY, to: next.maxY, by: 0.5) {
+        let point = CGPoint(x: 22, y: y)
+        check(column.contains(point) != next.contains(point), "No dead space or overlap between tracks")
+    }
+    check(!column.contains(CGPoint(x: 75, y: 175)), "Artwork remains scrollable")
+    let wide = TrackRangeSelection.columnFrame(
+        marker: CGRect(x: 640, y: 160, width: 60, height: 85),
+        row: CGRect(x: 20, y: 139, width: 700, height: 130), rightToLeft: true
+    )
+    check(wide == CGRect(x: 640, y: 139, width: 80, height: 130), "Mirror a large indicator with variable row height")
+
+    var hold = TrackRangeSelection.Motion(y: 8, time: 0)
+    check(!hold.track(y: 10, time: 0.1), "Quick tap at edge stays on one row")
+    check(hold.track(y: 8, time: 0.3) && hold.direction == 0, "Hold at edge starts autoscroll")
+    var swipe = TrackRangeSelection.Motion(y: 590, time: 0)
+    check(swipe.track(y: 598, time: 0.03) && swipe.direction > 0, "Quick downward swipe starts immediately")
+    check(swipe.track(y: 596, time: 0.04) && swipe.direction > 0, "Ignore small finger jitter")
+    check(swipe.track(y: 592, time: 0.06) && swipe.direction < 0, "Reverse without leaving the edge zone")
     for h: CGFloat in [100, 440, 780] {
         check(TrackRangeSelection.velocity(y: h / 2, height: h) == 0, "No scrolling in middle")
         check(TrackRangeSelection.velocity(y: -5, height: h) == -720, "Upper cap")
         check(TrackRangeSelection.velocity(y: h + 5, height: h) == 720, "Lower cap")
         check(TrackRangeSelection.velocity(y: 8, height: h) < TrackRangeSelection.velocity(y: 24, height: h), "Accelerate near edge")
     }
+
+    func advance(_ offset: CGFloat, _ y: CGFloat, dt: CGFloat = 1.0 / 60, direction: CGFloat = 0) -> CGFloat {
+        TrackRangeSelection.scrollOffset(from: offset, y: y, height: 600, seconds: dt,
+                                         topInset: 80, contentHeight: 2_000, direction: direction)
+    }
+    check(advance(200, 592, direction: swipe.direction) == 200, "Stop scrolling down as soon as the drag reverses")
+    check(advance(200, 8, direction: swipe.direction) < 200, "Continue upward at the opposite edge")
+    check(advance(200, 8, direction: 1) == 200, "Stop scrolling up when moving down")
+    check(advance(-78, 0) == -80, "Stop at the top below navigation")
+    check(advance(1_316, 600) == 1_320, "Last track clears bottom action bar")
+    check(advance(100, 300) == 100, "Stop when the finger returns to the middle")
+    check(advance(100, 600, dt: 1) == 124, "A slow frame cannot skip a page")
+    var offset: CGFloat = 100
+    for _ in 0..<60 { offset = advance(offset, 600) }
+    check(offset == 820, "Stationary finger keeps scrolling")
+    for _ in 0..<60 { offset = advance(offset, 0) }
+    check(offset == 100, "Autoscroll works in reverse")
 }
 
 @main
@@ -214,6 +264,7 @@ struct SearchAndCatalogTestsMain {
             check(shareTrack.shareLink(stored: stored)?.absoluteString == shareTrack.permalinkURL, "Fall back to track URL")
         }
         testRangeSelection()
+        testSelectionColumn()
         testSmartSearchParity()
         testFastSorting()
         try testLocalOnlyDecoding()

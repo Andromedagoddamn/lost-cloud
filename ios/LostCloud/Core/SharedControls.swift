@@ -149,8 +149,17 @@ enum SelectionMotion {
     static let animation = Animation.timingCurve(0.22, 0.78, 0.28, 1, duration: 0.24)
 }
 
+struct SelectionIndicatorBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// Pure value-type list cell so SwiftUI skips diffing unchanged rows during 120 Hz scrolling.
 struct TrackRowCell: View, Equatable {
+    static let spacing: CGFloat = 12
     let trackID: String
     let title: String
     let artist: String
@@ -167,7 +176,7 @@ struct TrackRowCell: View, Equatable {
     let artworkRemote: URL?
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Self.spacing) {
             if isSelecting {
                 ZStack {
                     Image(systemName: "circle")
@@ -179,6 +188,7 @@ struct TrackRowCell: View, Equatable {
                         .opacity(isSelected ? 1 : 0)
                 }
                 .font(.title3)
+                .anchorPreference(key: SelectionIndicatorBounds.self, value: .bounds) { $0 }
                 .accessibilityHidden(true)
                 .transition(.scale(scale: 0.55).combined(with: .opacity))
             }

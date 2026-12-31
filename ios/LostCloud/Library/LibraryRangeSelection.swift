@@ -13,11 +13,13 @@ final class LibraryRangeDrag: NSObject, ObservableObject, UIGestureRecognizerDel
     private var selection: Binding<Set<String>>?
     private var lastIndex: Int?
     private var finger = CGPoint.zero
+    private var motion: TrackRangeSelection.Motion?
 
     private lazy var press: UILongPressGestureRecognizer = {
         let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(handle(_:)))
-        recognizer.minimumPressDuration = 0.24
-        recognizer.allowableMovement = 12
+        recognizer.minimumPressDuration = 0
+        recognizer.cancelsTouchesInView = true
+        recognizer.delaysTouchesBegan = true
         recognizer.delegate = self
         return recognizer
     }()
@@ -49,15 +51,24 @@ final class LibraryRangeDrag: NSObject, ObservableObject, UIGestureRecognizerDel
         session = nil
         selection = nil
         lastIndex = nil
+        motion = nil
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let list = scroll, session == nil, !UIAccessibility.isVoiceOverRunning else { return false }
+        let point = touch.location(in: list)
         origin = markers.allObjects.first { marker in
-            marker.window != nil && marker.isDescendant(of: list)
-                && marker.bounds.contains(touch.location(in: marker))
+            marker.column(in: list)?.contains(point) == true
         }
         return origin != nil
+    }
+
+    // Let the list pan normally everywhere except touches starting in the column.
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        otherGestureRecognizer === scroll?.panGestureRecognizer
     }
 
     @objc private func handle(_ sender: UILongPressGestureRecognizer) {
@@ -65,9 +76,11 @@ final class LibraryRangeDrag: NSObject, ObservableObject, UIGestureRecognizerDel
         finger = sender.location(in: window)
         switch sender.state {
         case .began:
-            guard let marker = origin, let start = marker.start?() else { return }
-            link?.invalidate()
-            link = nil
+            guard let marker = origin, let start = marker.start?() else { finish(); return }
+            if let list = scroll, list.isDecelerating {
+                list.setContentOffset(list.contentOffset, animated: false)
+            }
+            motion = TrackRangeSelection.Motion(y: finger.y, time: CACurrentMediaTime())
             session = start.0
             selection = start.1
             select(start.0.anchor)
@@ -89,12 +102,13 @@ final class LibraryRangeDrag: NSObject, ObservableObject, UIGestureRecognizerDel
     }
 
     @objc private func tick(_ timer: CADisplayLink) {
-        update(seconds: CGFloat(min(1.0 / 30, timer.targetTimestamp - timer.timestamp)))
+        update(seconds: CGFloat(timer.targetTimestamp - timer.timestamp))
     }
 
     private func update(seconds: CGFloat) {
         guard session != nil, let list = scroll, let window = list.window,
               window.windowScene?.activationState == .foregroundActive else { finish(); return }
+        guard motion?.track(y: finger.y, time: CACurrentMediaTime()) == true, let motion else { return }
         let inset = list.adjustedContentInset
         let top = list.bounds.minY + inset.top
         var bottom = list.bounds.maxY - inset.bottom
@@ -104,24 +118,28 @@ final class LibraryRangeDrag: NSObject, ObservableObject, UIGestureRecognizerDel
         let height = bottom - top
         guard height > 0 else { return }
         let y = list.convert(finger, from: window).y - top
-        let speed = TrackRangeSelection.velocity(y: y, height: height)
-        if seconds > 0 && speed != 0 {
-            let lower = -inset.top
-            let upper = max(lower, list.contentSize.height - list.bounds.height + inset.bottom)
-            let next = min(upper, max(lower, list.contentOffset.y + speed * seconds))
-            if next != list.contentOffset.y {
-                list.setContentOffset(CGPoint(x: list.contentOffset.x, y: next), animated: false)
-            }
+        if seconds > 0 {
+            let next = TrackRangeSelection.scrollOffset(
+                from: list.contentOffset.y, y: y, height: height, seconds: seconds,
+                topInset: inset.top, contentHeight: list.contentSize.height, direction: motion.direction
+            )
+            guard next != list.contentOffset.y else { return }
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: next), animated: false)
         }
 
-        // Use actual row centres to support Dynamic Type and variable-height rows.
+        // Re-read cell frames after scrolling. The original cell can be recycled
+        // and the finger may have drifted horizontally away from the checkmarks.
         let visibleTop = list.bounds.minY + inset.top
         let target = visibleTop + min(height, max(0, y))
         var nearest: RangeMarker?
         var distance = CGFloat.infinity
-        for marker in markers.allObjects where marker.window === window && marker.isDescendant(of: list) {
-            let frame = marker.convert(marker.bounds, to: list)
-            guard frame.maxY > visibleTop, frame.minY < visibleTop + height else { continue }
+        for marker in markers.allObjects {
+            guard let frame = marker.column(in: list),
+                  frame.maxY > visibleTop, frame.minY < visibleTop + height else { continue }
+            if target >= frame.minY && target < frame.maxY {
+                select(marker.index)
+                return
+            }
             let delta = abs(frame.midY - target)
             if delta < distance {
                 distance = delta
@@ -156,6 +174,7 @@ struct SelectionBarBoundary: UIViewRepresentable {
 
 final class RangeMarker: UIView {
     weak var drag: LibraryRangeDrag?
+    private weak var cell: UIView?
     var index = 0
     var start: (() -> (TrackRangeSelection, Binding<Set<String>>)?)?
 
@@ -167,13 +186,24 @@ final class RangeMarker: UIView {
     func attachIfPossible() {
         guard window != nil else { return }
         var ancestor = superview
+        cell = nil
         while let view = ancestor {
+            if view is UITableViewCell || view is UICollectionViewCell { cell = view }
             if let list = view as? UIScrollView {
                 drag?.attach(self, to: list)
                 return
             }
             ancestor = view.superview
         }
+    }
+
+    func column(in list: UIScrollView) -> CGRect? {
+        guard window != nil, window === list.window, !bounds.isEmpty, isDescendant(of: list) else { return nil }
+        let marker = convert(bounds, to: list)
+        let row = cell.map { $0.convert($0.bounds, to: list) } ?? marker.insetBy(dx: -24, dy: -16)
+        return TrackRangeSelection.columnFrame(
+            marker: marker, row: row, rightToLeft: effectiveUserInterfaceLayoutDirection == .rightToLeft
+        )
     }
 }
 

@@ -376,11 +376,53 @@ struct TrackRangeSelection {
         return original.contains(tracks[anchor].id) ? original.subtracting(ids) : original.union(ids)
     }
 
+    /// The marker spans the checkmark and the gap before the cover. Include
+    /// the row's vertical padding and leading inset, leaving the cover free.
+    static func columnFrame(marker: CGRect, row: CGRect, rightToLeft: Bool) -> CGRect {
+        let leadingInset: CGFloat = 24
+        let left = rightToLeft ? marker.minX : max(row.minX, marker.minX - leadingInset)
+        let right = rightToLeft ? min(row.maxX, marker.maxX + leadingInset) : marker.maxX
+        return CGRect(x: left, y: row.minY, width: max(0, right - left), height: row.height)
+    }
+
+    /// Window coordinates stay stable as cells move underneath the finger.
+    struct Motion {
+        private var turningPoint: CGFloat
+        private let startedAt: TimeInterval
+        private(set) var direction: CGFloat = 0
+
+        init(y: CGFloat, time: TimeInterval) {
+            turningPoint = y
+            startedAt = time
+        }
+
+        mutating func track(y: CGFloat, time: TimeInterval) -> Bool {
+            let delta = y - turningPoint
+            // Follow movement immediately, allowing a little jitter before reversing.
+            if abs(delta) >= 5 || direction * delta > 0 {
+                turningPoint = y
+                direction = delta > 0 ? 1 : -1
+            }
+            // Select on touch-down, but do not scroll on a quick tap at the edge.
+            return direction != 0 || time - startedAt >= 0.22
+        }
+    }
+
     /// Points per second. A stationary finger keeps scrolling in the edge zone.
     static func velocity(y: CGFloat, height: CGFloat) -> CGFloat {
         guard height > 0 else { return 0 }
         let zone = min(72, height / 3)
         let pressure = min(1, max(0, 1 - min(y, height - y) / zone))
         return (y < height / 2 ? -1 : 1) * 720 * pressure * pressure
+    }
+
+    static func scrollOffset(
+        from offset: CGFloat, y: CGFloat, height: CGFloat, seconds: CGFloat,
+        topInset: CGFloat, contentHeight: CGFloat, direction: CGFloat
+    ) -> CGFloat {
+        let speed = velocity(y: y, height: height)
+        guard speed != 0, seconds > 0, speed * direction >= 0 else { return offset }
+        let upper = max(-topInset, contentHeight - height - topInset)
+        return min(upper, max(-topInset, offset + speed * min(seconds, 1 / 30)))
     }
 }

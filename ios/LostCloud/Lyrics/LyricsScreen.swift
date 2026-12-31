@@ -405,7 +405,8 @@ struct LyricsScreen: View {
         loadedTrackID = track.id
         isLoading = false
         follow = true
-        let cached = await LyricsSessionCache.shared.loadEntry(for: track.id)
+        let offlineURL = player.offline.offlineLyricsURL(for: track.id)
+        let cached = await LyricsSessionCache.shared.loadEntry(for: track.id, offlineURL: offlineURL)
         guard !Task.isCancelled, loadingID == requestID, player.current?.id == track.id else { return }
 
         if let cached, !forceRefresh {
@@ -508,7 +509,10 @@ struct LyricsScreen: View {
                 searchedPrimary: searchedPrimary,
                 searchedAll: searchedAll
             ),
-            for: trackID
+            for: trackID,
+            offlineSink: { [weak player] saved in
+                player?.offline.saveOfflineLyrics(saved, for: trackID)
+            }
         )
     }
 

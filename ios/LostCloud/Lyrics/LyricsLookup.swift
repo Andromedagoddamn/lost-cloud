@@ -1,6 +1,6 @@
 import Foundation
 
-enum LyricsProvider: String, CaseIterable, Identifiable {
+enum LyricsProvider: String, CaseIterable, Identifiable, Sendable {
     case bini = "BiniLyrics", better = "BetterLyrics", portato = "BetterLyrics Portato"
     case plus = "LyricsPlus", simp = "SimpMusic", unison = "Unison"
     case captions = "YouTube captions", youtube = "YouTube Music"
@@ -14,6 +14,16 @@ enum LyricsProvider: String, CaseIterable, Identifiable {
 enum LyricsLookup {
     enum Failure: Error { case unavailable }
     typealias Object = [String: Any]
+
+    static func fetchBest(for track: Track) async -> CachedTrackLyrics? {
+        await LyricsBestSelection.fetchBest(
+            primary: LyricsProvider.primary,
+            all: LyricsProvider.allCases,
+            providerID: \.rawValue
+        ) { provider in
+            try await LyricsLookup.fetch(provider, track: track)
+        }
+    }
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
