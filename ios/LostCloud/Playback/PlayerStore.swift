@@ -154,7 +154,7 @@ final class PlayerStore: ObservableObject {
     var preloadTask: Task<Void, Never>?
     var deferredStartTask: Task<Void, Never>?
     var lastTrackStartWall: TimeInterval = 0
-    var audioSessionActive = false
+    var recovery = PlaybackRecovery()
     var nowPlayingWorkItem: DispatchWorkItem?
     var preloadStreams: [String: AudioStream] = [:]
     var preloadWaiters: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
@@ -163,12 +163,11 @@ final class PlayerStore: ObservableObject {
     var audioEndpoint: URL?
     var serverURL: URL?
     var queueState = PlaybackQueueState<Track>()
-    var wantsPlayback = false
+    var intent: PlaybackIntent = .paused
+    var wantsPlayback: Bool { intent == .play }
     var reachedEnd = false
-    var interrupted = false
-    var resumeAfterInterruption = false
     var itemGeneration = UUID()
-    var pendingSeek: UUID?
+    var pendingSeek: PlaybackSeek?
     var artwork: MPMediaItemArtwork?
     var artworkTask: Task<Void, Never>?
     var restoredPosition: Double?
@@ -353,7 +352,7 @@ final class PlayerStore: ObservableObject {
         guard current != nil else { return }
         switch phase {
         case .loading, .playing: pause()
-        case .paused, .idle: resume(automatic: false)
+        case .paused, .idle: resume(.manual)
         case .failed: retryCurrent()
         }
     }
@@ -490,10 +489,10 @@ final class PlayerStore: ObservableObject {
             retryCurrent()
             return
         }
-        if wantsPlayback || (interrupted && resumeAfterInterruption) {
+        if wantsPlayback {
             pause()
         } else {
-            resume(automatic: false)
+            resume(.manual)
         }
     }
 
@@ -545,17 +544,30 @@ final class PlayerStore: ObservableObject {
             return
         }
         guard let deck = activeDeck else { return }
+        // A newly restored item may still be loading. Hold the requested
+        // position until the status observer can submit the seek.
+        guard deck.player.currentItem?.status == .readyToPlay else {
+            pendingSeek = .waitingForItem
+            monitorPlayback(on: deck)
+            updateNowPlaying()
+            return
+        }
         let token = UUID()
         let generation = itemGeneration
-        pendingSeek = token
-        deck.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak deck] _ in
+        pendingSeek = .seeking(token)
+        monitorPlayback(on: deck)
+        deck.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak deck] finished in
             Task { @MainActor [weak self, weak deck] in
-                guard let self, self.pendingSeek == token, self.itemGeneration == generation else { return }
+                guard let self, let deck, self.activeDeck === deck,
+                      self.pendingSeek == .seeking(token), self.itemGeneration == generation else { return }
                 self.pendingSeek = nil
-                if let deck, self.activeDeck === deck {
-                    let position = deck.player.currentTime().seconds
-                    if position.isFinite { self.elapsed = max(0, position) }
+                guard finished, deck.player.currentItem?.status == .readyToPlay else {
+                    self.recoverPlayback(on: deck)
+                    return
                 }
+                let position = deck.player.currentTime().seconds
+                if position.isFinite { self.elapsed = max(0, position) }
+                self.monitorPlayback(on: deck)
                 self.updateNowPlaying()
             }
         }
@@ -620,7 +632,7 @@ final class PlayerStore: ObservableObject {
             restoredPosition = elapsed
             if !preserveTransport {
                 itemGeneration = UUID()
-                wantsPlayback = false
+                intent = .paused
                 phase = .paused
             }
         }

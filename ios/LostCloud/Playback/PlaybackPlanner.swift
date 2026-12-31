@@ -28,6 +28,54 @@ enum PlaybackPhase: String, Equatable, Hashable, Codable, Sendable {
     case failed
 }
 
+/// An interruption is only permission to resume later. It never blocks an explicit Play.
+enum PlaybackIntent: Equatable, Sendable {
+    case paused, play, interrupted
+
+    mutating func beginInterruption(wasSuspended: Bool) -> Bool {
+        // Suspension is reported on wake, possibly after a new Play command.
+        guard !wasSuspended, self == .play else { return false }
+        self = .interrupted
+        return true
+    }
+
+    mutating func endInterruption(shouldResume: Bool) -> Bool {
+        guard self == .interrupted else { return false }
+        self = .paused
+        return shouldResume
+    }
+}
+
+enum PlaybackSeek: Equatable {
+    case waitingForItem
+    case seeking(UUID)
+}
+
+/// One rebuild per stall. A momentary change to .playing is not proof of progress.
+struct PlaybackRecovery {
+    enum Action { case waitForPlay, rebuild, direct, fail }
+
+    private var retriedAt: Double?
+
+    mutating func recordProgress(_ position: Double) {
+        if let retriedAt, position >= retriedAt + 0.5 { self.retriedAt = nil }
+    }
+
+    mutating func nextAction(
+        intent: PlaybackIntent, position: Double, failed: Bool, isDirect: Bool, localAvailable: Bool
+    ) -> Action {
+        guard intent == .play else { return .waitForPlay }
+        guard retriedAt == nil, !(failed && isDirect) else { return .fail }
+        retriedAt = position
+        return !failed && localAvailable ? .rebuild : .direct
+    }
+
+    static func timeout(intent: PlaybackIntent, reachedEnd: Bool, readyButPaused: Bool) -> TimeInterval? {
+        guard intent == .play, !reachedEnd else { return nil }
+        return readyButPaused ? 1.25 : 15
+    }
+}
+
 enum SleepTimerOption: Equatable, Hashable, Sendable {
     case off
     case minutes(Int)

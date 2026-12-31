@@ -15,7 +15,7 @@ extension PlayerStore {
             Task { @MainActor [weak self] in
                 guard let self, let item else { return }
                 if self.activeDeck?.player.currentItem === item {
-                    guard self.wantsPlayback, !self.interrupted else { return }
+                    guard self.wantsPlayback else { return }
                     self.advance(automatically: true)
                 } else if self.outgoingDeck?.player.currentItem === item {
                     self.outgoingDeck?.teardown()
@@ -37,10 +37,24 @@ extension PlayerStore {
             }
         })
 
+        notifications.append(center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            Task { @MainActor [weak self] in
+                guard let self, let item, let deck = self.activeDeck, deck.player.currentItem === item else { return }
+                self.monitorPlayback(on: deck, stalled: true)
+            }
+        })
+
         notifications.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            Task { @MainActor [weak self] in self?.handleInterruption(rawType, options: rawOptions) }
+            let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            let suspended = reason == AVAudioSession.InterruptionReason.appWasSuspended.rawValue
+            // The observer runs on .main. Process the event before a subsequent
+            // user command can overtake it when the application wakes up.
+            MainActor.assumeIsolated {
+                self?.handleInterruption(rawType, options: rawOptions, wasSuspended: suspended)
+            }
         })
 
         notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
@@ -55,7 +69,10 @@ extension PlayerStore {
         })
 
         notifications.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in _ = self?.sleepTimer.reconcile(now: Date(), applyVolume: true) }
+            Task { @MainActor [weak self] in
+                self?.preloadFailedIDs.removeAll()
+                _ = self?.sleepTimer.reconcile(now: Date(), applyVolume: true)
+            }
         })
 
         notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -67,45 +84,44 @@ extension PlayerStore {
         })
 
         notifications.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.flushPendingSnapshotIfNeeded() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.persistPlayback()
+                self.flushPendingSnapshotIfNeeded()
+                let session = AVAudioSession.sharedInstance()
+                if self.intent == .paused, session.category == .playback, UIApplication.shared.applicationState == .background {
+                    try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                }
+            }
         })
     }
 
-    private func handleInterruption(_ rawType: UInt?, options: UInt) {
+    private func handleInterruption(_ rawType: UInt?, options: UInt, wasSuspended: Bool) {
         guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         switch type {
         case .began:
-            interrupted = true
-            audioSessionActive = false
-            resumeAfterInterruption = wantsPlayback
-            wantsPlayback = false
-            stopOutgoingFade(restoreActiveVolume: true)
-            activeDeck?.player.pause()
-            if current != nil && phase != .failed { phase = .paused }
-            updateNowPlaying()
+            guard intent.beginInterruption(wasSuspended: wasSuspended) else { return }
+            pauseTransport()
         case .ended:
-            interrupted = false
-            let shouldResume = resumeAfterInterruption
-                && AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
-            resumeAfterInterruption = false
-            if shouldResume { resume(automatic: true) }
+            let allowed = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+            if intent.endInterruption(shouldResume: allowed) { resume(.automatic) }
         @unknown default:
             break
         }
     }
 
     private func handleMediaServicesReset() {
-        audioSessionActive = false
-        interrupted = false
-        resumeAfterInterruption = false
-        wantsPlayback = false
-        stopOutgoingFade(restoreActiveVolume: false)
-        activeDeck?.teardown()
-        activeDeck = nil
+        intent = .paused
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        discardActiveDeck()
         standbyDeck?.teardown()
         standbyDeck = nil
+        preloadTask?.cancel()
+        preloadTask = nil
+        prunePreloadStreams(keeping: [])
+        preloadFailedIDs.removeAll()
         if current != nil {
-            restoredPosition = elapsed
             phase = .paused
         } else {
             phase = .idle
@@ -175,7 +191,7 @@ extension PlayerStore {
             }
             remoteTargets.append((command, target))
         }
-        add(center.playCommand) { $0.resume(automatic: false) }
+        add(center.playCommand) { $0.resume(.manual) }
         add(center.pauseCommand) { $0.pause() }
         add(center.togglePlayPauseCommand) { $0.toggle() }
         add(center.nextTrackCommand) { $0.next() }

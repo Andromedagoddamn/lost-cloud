@@ -42,7 +42,7 @@ extension PlayerStore {
             }
             duration = Self.validDuration(track.duration) ?? 0
             restoredPosition = elapsed
-            wantsPlayback = false
+            intent = .paused
             phase = .paused
             loadArtwork(for: track, generation: itemGeneration)
             persistPlayback()
@@ -68,7 +68,7 @@ extension PlayerStore {
             standbyDeck = nil
             duration = Self.validDuration(track.duration) ?? 0
             restoredPosition = 0
-            wantsPlayback = true
+            intent = .play
             phase = .loading
             let generation = itemGeneration
             loadArtwork(for: track, generation: generation)
@@ -80,7 +80,7 @@ extension PlayerStore {
                 guard let self, !Task.isCancelled, self.itemGeneration == generation,
                       self.serverURL == server, self.wantsPlayback, self.audioEndpoint != nil else { return }
                 self.deferredStartTask = nil
-                self.resume(automatic: true)
+                self.resume(.automatic)
             }
             return
         }
@@ -124,22 +124,51 @@ extension PlayerStore {
         loadArtwork(for: track, generation: itemGeneration)
         persistPlayback()
         persistQueueSnapshot()
-        resume(automatic: false)
+        resume(.manual)
         refreshLookahead()
     }
 
-    func resume(automatic: Bool) {
+    enum ResumeReason { case manual, automatic, rebuild, direct }
+
+    func resume(_ reason: ResumeReason) {
         deferredStartTask?.cancel()
         deferredStartTask = nil
+        if sleepTimer.reconcile(now: Date(), applyVolume: false), reason != .manual { return }
+        guard let track = current, let endpoint = audioEndpoint, let server = serverURL else { return }
 
-        if sleepTimer.reconcile(now: Date(), applyVolume: false), automatic {
+        // Category survives suspension, session activation does not. A manual Play
+        // must work even when iOS never delivered the matching interruption end.
+        do {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback && session.category != .playAndRecord {
+                try session.setCategory(.playback, mode: .default)
+            }
+            try session.setActive(true)
+        } catch {
+            pause(keepFailedPhase: true)
+            errorMessage = "Не удалось начать воспроизведение: \(error.localizedDescription)"
+            phase = .failed
+            updateNowPlaying()
             return
         }
 
-        if let position = restoredPosition, let track = current, let endpoint = audioEndpoint, let server = serverURL {
-            restoredPosition = nil
+        let recovering = reason == .rebuild || reason == .direct
+        if !recovering { recovery = PlaybackRecovery() }
+        intent = .play
+        errorMessage = nil
+        if reachedEnd {
+            reachedEnd = false
+            seek(0)
+        }
+
+        if let deck = activeDeck, deck.player.currentItem == nil || deck.player.status == .failed
+            || deck.player.currentItem?.status == .failed {
+            discardActiveDeck()
+        }
+        if activeDeck == nil {
+            let position = restoredPosition ?? elapsed
             let deck: PlaybackDeck
-            if position == 0,
+            if position == 0, !recovering,
                let standby = standbyDeck, standby.track.id == track.id,
                standby.player.currentItem != nil, standby.player.currentItem?.status != .failed {
                 standbyDeck = nil
@@ -147,75 +176,54 @@ extension PlayerStore {
                 standby.standbyStatusObserver = nil
                 deck = standby
             } else {
-                deck = buildDeck(for: track, endpoint: endpoint, direct: false)
+                deck = buildDeck(for: track, endpoint: endpoint, direct: reason == .direct)
             }
-            activeDeck?.teardown()
+            restoredPosition = nil
             activeDeck = deck
             attachActiveObservers(to: deck, generation: itemGeneration, server: server)
-            if position > 0 && !reachedEnd { seek(position) }
+            if position > 0 { seek(position) }
             refreshLookahead()
         }
-        guard let deck = activeDeck, deck.player.currentItem != nil else { return }
-        if interrupted {
-            resumeAfterInterruption = true
-            return
-        }
-        if deck.player.currentItem?.status == .failed {
-            retryCurrent()
-            return
-        }
-        do {
-            let session = AVAudioSession.sharedInstance()
-            if !audioSessionActive || (session.category != .playback && session.category != .playAndRecord) {
-                if session.category != .playAndRecord {
-                    try session.setCategory(.playback, mode: .default)
-                }
-                try session.setActive(true)
-                audioSessionActive = true
-            }
-            if reachedEnd {
-                reachedEnd = false
-                elapsed = 0
-                deck.player.seek(to: .zero)
-            }
-            // Check fadeTimer (not outgoingDeck) so an incoming crossfade ramp never spikes mid-fade.
-            if fadeTimer == nil {
-                deck.player.volume = sleepTimer.volumeGain
-            }
-            errorMessage = nil
-            wantsPlayback = true
-            deck.player.play()
-            phase = deck.player.timeControlStatus == .playing ? .playing : .loading
-            scheduleFadeBoundary(for: deck)
-            updateNowPlaying()
-        } catch {
-            audioSessionActive = false
-            wantsPlayback = false
-            errorMessage = "Не удалось начать воспроизведение: \(error.localizedDescription)"
-            phase = .failed
-            updateNowPlaying()
-        }
+        guard let deck = activeDeck else { return }
+        if fadeTimer == nil { deck.player.volume = sleepTimer.volumeGain }
+        if pendingSeek != .waitingForItem { deck.player.play() }
+        phase = deck.player.timeControlStatus == .playing ? .playing : .loading
+        monitorPlayback(on: deck)
+        scheduleFadeBoundary(for: deck)
+        updateNowPlaying()
+    }
+
+    /// Keep the queue entry, artwork generation and last requested position.
+    /// Old observers are scoped to the deck and cannot mutate its replacement.
+    func discardActiveDeck() {
+        stopOutgoingFade(restoreActiveVolume: false)
+        pendingSeek = nil
+        restoredPosition = current == nil ? nil : elapsed
+        activeDeck?.teardown()
+        activeDeck = nil
     }
 
     func pause(keepFailedPhase: Bool = false) {
+        intent = .paused
+        pauseTransport(keepFailedPhase: keepFailedPhase)
+    }
+
+    func pauseTransport(keepFailedPhase: Bool = false) {
         deferredStartTask?.cancel()
         deferredStartTask = nil
-        resumeAfterInterruption = false
-        wantsPlayback = false
         stopOutgoingFade(restoreActiveVolume: false)
         if let deck = activeDeck {
-            if deck.player.currentItem?.status != .readyToPlay {
-                restoredPosition = elapsed
-                deck.teardown()
-                activeDeck = nil
+            if deck.player.currentItem?.status != .readyToPlay || pendingSeek != nil {
+                discardActiveDeck()
             } else {
+                deck.recoveryTask?.cancel()
+                deck.recoveryTask = nil
                 deck.player.pause()
                 deck.player.volume = 1.0
+                if !reachedEnd { elapsed = max(elapsed, displayPosition) }
             }
         }
-        if !keepFailedPhase {
-            phase = current == nil ? .idle : .paused
-        }
+        if !keepFailedPhase { phase = current == nil ? .idle : .paused }
         persistPlayback()
         updateNowPlaying()
     }
@@ -240,7 +248,7 @@ extension PlayerStore {
                 reachedEnd = false
                 elapsed = 0
                 activeDeck?.player.seek(to: .zero)
-                if autoplay { resume(automatic: true) }
+                if autoplay { resume(.automatic) }
                 refreshLookahead()
             }
         case .advance:
@@ -344,8 +352,10 @@ extension PlayerStore {
         persistQueueSnapshot()
 
         beginFade(outgoing: outgoing, duration: remaining, isCrossfade: true)
+        recovery = PlaybackRecovery()
         incoming.player.play()
         phase = incoming.player.timeControlStatus == .playing ? .playing : .loading
+        monitorPlayback(on: incoming)
         scheduleFadeBoundary(for: incoming)
         updateNowPlaying()
         refreshLookahead()
@@ -474,11 +484,14 @@ extension PlayerStore {
             Task { @MainActor [weak self, weak deck] in
                 guard let self, let deck, self.activeDeck === deck,
                       self.itemGeneration == generation, self.serverURL == server,
-                      deck.player.currentItem != nil, self.pendingSeek == nil else { return }
+                      self.wantsPlayback, deck.player.currentItem != nil, self.pendingSeek == nil else { return }
                 let value = deck.player.currentTime().seconds
                 guard value.isFinite else { return }
                 let position = max(0, value)
                 self.elapsed = position
+                if self.wantsPlayback, deck.player.timeControlStatus == .playing {
+                    self.recovery.recordProgress(position)
+                }
 
                 let checkpoint = Int(position) / 5
                 if checkpoint != self.lastSavedSecond {
@@ -511,6 +524,7 @@ extension PlayerStore {
                 case .paused: nextPhase = self.reachedEnd ? .paused : .loading
                 @unknown default: nextPhase = .loading
                 }
+                self.monitorPlayback(on: deck)
                 if self.phase != nextPhase {
                     self.phase = nextPhase
                     self.updateNowPlaying()
@@ -526,6 +540,9 @@ extension PlayerStore {
                           self.itemGeneration == generation, self.serverURL == server else { return }
                     if item.status == .failed {
                         self.playbackFailed(item.error?.localizedDescription, deck: deck, generation: generation, server: server)
+                    } else if item.status == .readyToPlay, self.pendingSeek == .waitingForItem {
+                        self.seek(self.elapsed)
+                        if self.wantsPlayback { deck.player.play() }
                     }
                 }
             }
@@ -544,32 +561,56 @@ extension PlayerStore {
         }
     }
 
-    func playbackFailed(_ message: String?, deck: PlaybackDeck, generation: UUID, server: URL) {
-        guard activeDeck === deck, itemGeneration == generation, serverURL == server, wantsPlayback else { return }
+    // A player can stop without reporting an item error. Only watch while
+    // starting, seeking or stalled, never poll during normal playback.
+    func monitorPlayback(on deck: PlaybackDeck, stalled: Bool = false) {
+        deck.recoveryTask?.cancel()
+        deck.recoveryTask = nil
+        let status = deck.player.timeControlStatus
+        guard stalled || status != .playing || pendingSeek != nil else { return }
+        let readyButPaused = status == .paused && deck.player.currentItem?.status == .readyToPlay && pendingSeek == nil
+        guard let delay = PlaybackRecovery.timeout(intent: intent, reachedEnd: reachedEnd, readyButPaused: readyButPaused) else { return }
 
-        if let track = current, let endpoint = audioEndpoint,
-           !deck.isDirect,
-           (deck.stream != nil || (deck.player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true) {
-            if deck.stream == nil && isAutomatic(track) { removeOffline(track) }
-            let time = elapsed
-            stopOutgoingFade(restoreActiveVolume: false)
-            deck.teardown()
-            let fallback = buildDeck(for: track, endpoint: endpoint, direct: true)
-            fallback.player.volume = sleepTimer.volumeGain
-            activeDeck = fallback
-            attachActiveObservers(to: fallback, generation: generation, server: server)
-            if time > 0 { seek(time) }
-            fallback.player.play()
-            phase = fallback.player.timeControlStatus == .playing ? .playing : .loading
-            return
+        let position = displayPosition
+        deck.recoveryTask = Task { @MainActor [weak self, weak deck] in
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            guard !Task.isCancelled, let self, let deck, self.activeDeck === deck,
+                  self.wantsPlayback, !self.reachedEnd else { return }
+            deck.recoveryTask = nil
+            guard !self.sleepTimer.reconcile(now: Date(), applyVolume: false) else { return }
+            if self.pendingSeek == nil && (self.displayPosition > position + 0.1
+                || (deck.player.timeControlStatus == .playing && !stalled)) {
+                if deck.player.timeControlStatus != .playing { self.monitorPlayback(on: deck) }
+                return
+            }
+            self.recoverPlayback(on: deck)
         }
+    }
 
-        restoredPosition = elapsed
-        deck.teardown()
-        activeDeck = nil
-        pause(keepFailedPhase: true)
-        errorMessage = "Ошибка воспроизведения: \(message ?? "аудиофайл недоступен или не поддерживается")"
-        phase = .failed
-        updateNowPlaying()
+    func playbackFailed(_ message: String?, deck: PlaybackDeck, generation: UUID, server: URL) {
+        guard activeDeck === deck, itemGeneration == generation, serverURL == server else { return }
+        recoverPlayback(on: deck, failed: true, message: message)
+    }
+
+    func recoverPlayback(on deck: PlaybackDeck, failed: Bool = false, message: String? = nil) {
+        guard activeDeck === deck else { return }
+        let local = (deck.player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
+        if failed, wantsPlayback, local, isAutomatic(deck.track) { removeOffline(deck.track) }
+        let action = recovery.nextAction(
+            intent: intent, position: elapsed, failed: failed, isDirect: deck.isDirect,
+            localAvailable: local || isOffline(deck.track)
+        )
+        discardActiveDeck()
+        switch action {
+        case .waitForPlay:
+            return
+        case .rebuild, .direct:
+            resume(action == .direct ? .direct : .rebuild)
+        case .fail:
+            pause(keepFailedPhase: true)
+            errorMessage = "Ошибка воспроизведения: \(message ?? "не удалось продолжить трек. Нажмите для повтора.")"
+            phase = .failed
+            updateNowPlaying()
+        }
     }
 }

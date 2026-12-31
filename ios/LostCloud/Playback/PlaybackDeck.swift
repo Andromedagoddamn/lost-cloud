@@ -10,6 +10,7 @@ final class PlaybackDeck: @unchecked Sendable {
     let isDirect: Bool
     var stream: AudioStream?
     var mixTask: Task<Void, Never>?
+    var recoveryTask: Task<Void, Never>?
     var prerolled = false
 
     var fadeBoundary: Any?
@@ -38,6 +39,8 @@ final class PlaybackDeck: @unchecked Sendable {
     }
 
     func detachActiveObservers() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
         clearFadeBoundary()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)

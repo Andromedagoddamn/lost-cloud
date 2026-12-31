@@ -233,7 +233,8 @@ extension PlayerStore {
             let copy = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
             do { try FileManager.default.linkItem(at: url, to: copy) } catch {
                 Task { @MainActor [weak self] in
-                    await self?.streamFailed(track, server: server, endpoint: endpoint, stream: stream, error: error, isPreload: isPreload)
+                    await self?.streamFailed(track, server: server, endpoint: endpoint, stream: stream, error: error,
+                                             isPreload: isPreload, failedToCopy: true)
                 }
                 return
             }
@@ -256,7 +257,8 @@ extension PlayerStore {
         endpoint: URL,
         stream: AudioStream,
         error: Error,
-        isPreload: Bool
+        isPreload: Bool,
+        failedToCopy: Bool = false
     ) async {
         stream.acceptsSave = false
         guard serverURL == server else { return }
@@ -265,6 +267,17 @@ extension PlayerStore {
             preloadStreams.removeValue(forKey: track.id)
             preloadFailedIDs.insert(track.id)
             resumePreloadWaiters(for: track.id)
+        }
+        // A failed hard link only affects saving. A terminal loader failure
+        // invalidates its asset even if AVPlayerItem still says readyToPlay.
+        if !failedToCopy {
+            if standbyDeck?.stream === stream {
+                standbyDeck?.teardown()
+                standbyDeck = nil
+            }
+            if let deck = activeDeck, deck.stream === stream {
+                playbackFailed(error.localizedDescription, deck: deck, generation: itemGeneration, server: server)
+            }
         }
         if offline.clearPinnedStreamIfMatching(stream, for: track.id) {
             await offline.save(track, endpoint: endpoint, server: server, received: nil, automaticOverride: false)

@@ -948,9 +948,63 @@ private func testSleepTimerAndPhaseContract() {
     check(idxState.currentSourceIndex == 1, "currentSourceIndex updates after jump to moved entry")
 }
 
+private func testPlaybackInterruptions() {
+    var intent = PlaybackIntent.paused
+    check(!intent.beginInterruption(wasSuspended: true), "Suspension on pause must not arm autoplay")
+    check(!intent.beginInterruption(wasSuspended: false), "An interruption cannot override a manual pause")
+    check(!intent.endInterruption(shouldResume: true), "Foreground after pause stays quiet")
+
+    intent = .play
+    check(!intent.beginInterruption(wasSuspended: true) && intent == .play, "Late suspension must not swallow Play")
+    check(intent.beginInterruption(wasSuspended: false) && intent == .interrupted, "Call pauses an active player")
+    check(!intent.beginInterruption(wasSuspended: false), "Duplicate interruption keeps resume intent")
+    check(intent.endInterruption(shouldResume: true), "Resume after an allowed call end")
+    check(!intent.endInterruption(shouldResume: true), "Resume permission is consumed once")
+
+    intent = .play
+    _ = intent.beginInterruption(wasSuspended: false)
+    intent = .paused
+    check(!intent.endInterruption(shouldResume: true), "Pause on lock screen cancels resume")
+    intent = .play
+    _ = intent.beginInterruption(wasSuspended: false)
+    intent = .play
+    check(!intent.endInterruption(shouldResume: true) && intent == .play,
+          "Play works without an end event and a delayed end cannot restart the track")
+    _ = intent.beginInterruption(wasSuspended: false)
+    check(!intent.endInterruption(shouldResume: false) && intent == .paused, "No automatic resume without permission")
+}
+
+private func testPlaybackRecovery() {
+    for intent in [PlaybackIntent.paused, .interrupted] {
+        check(PlaybackRecovery.timeout(intent: intent, reachedEnd: false, readyButPaused: true) == nil,
+              "Never restart on intentional silence")
+    }
+    check(PlaybackRecovery.timeout(intent: .play, reachedEnd: true, readyButPaused: true) == nil, "Leave end handling alone")
+    let quick = PlaybackRecovery.timeout(intent: .play, reachedEnd: false, readyButPaused: true)!
+    let network = PlaybackRecovery.timeout(intent: .play, reachedEnd: false, readyButPaused: false)!
+    check(quick > 0 && quick < network && network >= 10, "A slow stream needs more time than a ready paused item")
+
+    var recovery = PlaybackRecovery()
+    func action(_ intent: PlaybackIntent, failed: Bool = false, direct: Bool = false, local: Bool = false) -> PlaybackRecovery.Action {
+        recovery.nextAction(intent: intent, position: 72, failed: failed, isDirect: direct, localAvailable: local)
+    }
+    check(action(.paused, failed: true) == .waitForPlay, "A dead stream on pause must not start music")
+    check(action(.interrupted, failed: true) == .waitForPlay, "A failed loader must respect interruptions")
+    check(action(.play, local: true) == .rebuild, "Recover a stalled offline track without network access")
+    recovery.recordProgress(72.01)
+    check(action(.play, local: true) == .fail, "No rebuild loop when the clock barely moves")
+    recovery.recordProgress(73)
+    check(action(.play, failed: true) == .direct, "A later broken stream gets one fresh connection")
+    check(action(.play, direct: true) == .fail, "A stalled fallback cannot retry forever")
+    recovery.recordProgress(74)
+    check(action(.play, failed: true, direct: true) == .fail, "Report a terminal direct-source error")
+}
+
 @main
 struct PlaybackPlannerTestsMain {
     static func main() {
+        testPlaybackInterruptions()
+        testPlaybackRecovery()
         testPlayerGestures()
         testCrossfadeMath()
         testCrossfadeEntry()
