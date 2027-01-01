@@ -38,6 +38,22 @@ struct HistoryScreen: View {
     @State private var error: String?
     @State private var requestID = UUID()
 
+    private struct LayoutKey: Equatable {
+        let loading: Bool
+        let loaded: Bool
+        let error: String?
+        let runs: [String]
+    }
+
+    private var layoutKey: LayoutKey {
+        LayoutKey(
+            loading: loading,
+            loaded: loaded,
+            error: error,
+            runs: runs.map { "\($0.id)-\($0.status)" }
+        )
+    }
+
     var body: some View {
         List {
             if loading && !loaded {
@@ -80,6 +96,7 @@ struct HistoryScreen: View {
                 }
             }
         }
+        .motion(value: layoutKey)
         .listStyle(.insetGrouped)
         .screenCanvas()
         .navigationTitle("История")
@@ -172,16 +189,18 @@ private struct SyncRunTracksDisclosure: View {
     private func load() async {
         guard !loading else { return }
         let server = store.serverURL
-        loading = true
-        error = nil
-        defer { loading = false }
+        withMotion {
+            loading = true
+            error = nil
+        }
+        defer { withMotion { loading = false } }
         do {
             let response: SyncRunTracks = try await store.request("/api/sync/history/\(run.id)/tracks")
             guard server == store.serverURL, !Task.isCancelled else { return }
-            tracks = response.items
+            withMotion { tracks = response.items }
         } catch {
             guard server == store.serverURL, !Task.isCancelled, !isCancellationError(error) else { return }
-            self.error = "Не удалось загрузить треки: \(localizedAPIError(error))"
+            withMotion { self.error = "Не удалось загрузить треки: \(localizedAPIError(error))" }
         }
     }
 }

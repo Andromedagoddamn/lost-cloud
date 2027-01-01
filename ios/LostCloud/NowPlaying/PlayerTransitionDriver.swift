@@ -65,6 +65,20 @@ struct PlayerLinearCurve {
     }
 }
 
+/// Ease-out travel between two page offsets, evaluated at absolute elapsed time.
+struct PlayerGlide {
+    let start: CGFloat
+    let target: CGFloat
+    let duration: TimeInterval
+
+    func offset(at elapsed: TimeInterval) -> CGFloat {
+        guard duration > 0, elapsed < duration else { return target }
+        guard elapsed > 0 else { return start }
+        let rest = CGFloat(1 - elapsed / duration)
+        return target + (start - target) * rest * rest * rest
+    }
+}
+
 struct PlayerProgressVelocityTracker {
     private static let window: TimeInterval = 0.070
     private static let pause: TimeInterval = 0.090
@@ -210,6 +224,78 @@ final class PlayerTransitionDriver: ObservableObject {
         } else if progress != position {
             progress = position
         }
+    }
+}
+
+/// Horizontal page offset of the artwork and captions. Unlike a SwiftUI animation it always
+/// holds the offset that is on screen, so a touch can pick the page up in mid-flight.
+@MainActor
+final class PlayerPageDriver: ObservableObject {
+    @Published private(set) var offset: CGFloat = 0
+
+    @MainActor
+    private final class DisplayTarget: NSObject {
+        weak var driver: PlayerPageDriver?
+
+        @objc func tick(_ link: CADisplayLink) {
+            guard let driver else {
+                link.invalidate()
+                return
+            }
+            driver.advance(link)
+        }
+    }
+
+    private var link: CADisplayLink?
+    private var glide: PlayerGlide?
+    private var startTime: CFTimeInterval = 0
+    private var completion: (@MainActor () -> Void)?
+
+    deinit {
+        link?.invalidate()
+    }
+
+    func set(_ value: CGFloat) {
+        stop()
+        let value = value.isFinite ? value : 0
+        if offset != value { offset = value }
+    }
+
+    func glide(to target: CGFloat, duration: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
+        stop()
+        guard abs(offset - target) > 0.1 else {
+            set(target)
+            completion?()
+            return
+        }
+        glide = PlayerGlide(start: offset, target: target, duration: duration)
+        startTime = CACurrentMediaTime()
+        self.completion = completion
+        let proxy = DisplayTarget()
+        proxy.driver = self
+        let timer = CADisplayLink(target: proxy, selector: #selector(DisplayTarget.tick(_:)))
+        timer.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link = timer
+        timer.add(to: .main, forMode: .common)
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        glide = nil
+        completion = nil
+    }
+
+    private func advance(_ timer: CADisplayLink) {
+        guard timer === link, let glide else { return }
+        let elapsed = timer.targetTimestamp - startTime
+        guard elapsed < glide.duration else {
+            let finished = completion
+            set(glide.target)
+            finished?()
+            return
+        }
+        offset = glide.offset(at: elapsed)
     }
 }
 #endif

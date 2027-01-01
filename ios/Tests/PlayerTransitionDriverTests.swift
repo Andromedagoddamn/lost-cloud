@@ -9,7 +9,8 @@ struct PlayerTransitionDriverTests {
         testVelocityTracker()
         testReducedMotion()
         testEndpoints()
-        print("Player transition spring, interruption, frame timing, velocity, Reduce Motion and bounds OK")
+        testPageGlide()
+        print("Player transition spring, interruption, frame timing, velocity, Reduce Motion, bounds and page glide OK")
     }
 
     private static func close(_ value: CGFloat, _ expected: CGFloat, tolerance: CGFloat = 1e-9) {
@@ -159,5 +160,25 @@ struct PlayerTransitionDriverTests {
         }
         let outside = PlayerSpring(from: -1, to: 2, initialVelocity: 0)
         precondition(outside.progress(at: 0) == 0 && outside.progress(at: 1) == 1)
+    }
+
+    private static func testPageGlide() {
+        for (start, target) in [(CGFloat(0), CGFloat(-390)), (120, 390), (-250, 0)] {
+            let glide = PlayerGlide(start: start, target: target, duration: 0.28)
+            precondition(glide.offset(at: -1) == start && glide.offset(at: 0) == start)
+            precondition(glide.offset(at: 0.28) == target && glide.offset(at: 5) == target)
+            var rest = abs(target - start)
+            for frame in 1..<34 {
+                let next = abs(target - glide.offset(at: Double(frame) / 120))
+                precondition(next < rest, "The page must move towards its target in every frame")
+                rest = next
+            }
+
+            // A touch in mid-flight starts a new glide from the offset that is on screen.
+            let caught = glide.offset(at: 0.1)
+            let back = PlayerGlide(start: caught, target: start, duration: 0.28)
+            precondition(back.offset(at: 0) == caught && back.offset(at: 0.28) == start)
+        }
+        precondition(PlayerGlide(start: 7, target: 42, duration: 0).offset(at: 0) == 42)
     }
 }

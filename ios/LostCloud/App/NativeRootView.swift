@@ -31,7 +31,7 @@ private struct NativeRootContent: View {
             NativeTabs(services: services, miniFrame: $miniFrame)
                 .ignoresSafeArea()
                 .accessibilityHidden(router.playerExpanded)
-            if presence.hasCurrent && miniFrame != .zero {
+            if miniFrame != .zero {
                 PlayerTransition(library: library, player: player, miniFrame: miniFrame)
                     .environmentObject(router)
             }
@@ -44,14 +44,18 @@ private struct NativeRootContent: View {
         .onChange(of: presence.hasCurrent) { active in
             if !active {
                 router.playerExpanded = false
-                miniFrame = .zero
+                Task {
+                    // Let the mini-player leave before its anchor is dropped.
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if !presence.hasCurrent { miniFrame = .zero }
+                }
             }
         }
         .modifier(AppAccentModifier())
         .coordinateSpace(name: "playerRoot")
         .preferredColorScheme(appearance.colorScheme)
         .onAppear { AppAppearance.applyToWindows(appearance) }
-        .onChange(of: appearanceRaw) { _ in AppAppearance.applyToWindows(appearance) }
+        .onChange(of: appearanceRaw) { _ in AppAppearance.applyToWindows(appearance, animated: true) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task { await services.listening.flush() }
         }
@@ -68,7 +72,10 @@ private struct NativeTabs: UIViewControllerRepresentable {
     let services: AppServices
     @Binding var miniFrame: CGRect
 
+    func makeCoordinator() -> KeyboardMotion { KeyboardMotion() }
+
     func makeUIViewController(context: Context) -> MusicTabController {
+        let keyboard = context.coordinator
         let tabs = MusicTabController()
         tabs.router = services.router
         services.router.tabs = tabs
@@ -89,7 +96,10 @@ private struct NativeTabs: UIViewControllerRepresentable {
                 .environmentObject(services.listening)
                 .environmentObject(services.router)
                 .onPreferenceChange(MiniPlayerFrameKey.self) { [weak tabs] value in
-                    if let anchor = tabs?.playerFrame(value, from: index) {
+                    guard let anchor = tabs?.playerFrame(value, from: index), anchor != frame.wrappedValue else { return }
+                    if let animation = keyboard.animation, frame.wrappedValue != .zero {
+                        withMotion(animation) { frame.wrappedValue = anchor }
+                    } else {
                         frame.wrappedValue = anchor
                     }
                 }
@@ -119,6 +129,36 @@ private struct NativeTabs: UIViewControllerRepresentable {
     // The stores, appearance and playback presence are observed by the hosted views.
     func updateUIViewController(_ controller: MusicTabController, context: Context) {
         controller.tabBar.tintColor = UIColor(AppAccent.color(rgb))
+    }
+}
+
+/// The list reports its final bottom inset at once, while the keyboard takes time to arrive.
+/// This remembers that the keyboard is moving so the mini-player can travel with it.
+@MainActor
+private final class KeyboardMotion {
+    private var movesUntil = Date.distantPast
+    private var observer: NSObjectProtocol?
+
+    /// The spring UIKit uses for the keyboard itself.
+    var animation: Animation? {
+        Date() < movesUntil ? .interpolatingSpring(mass: 3, stiffness: 1000, damping: 500) : nil
+    }
+
+    init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+            MainActor.assumeIsolated {
+                self?.movesUntil = duration > 0 ? Date().addingTimeInterval(duration) : .distantPast
+            }
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 }
 

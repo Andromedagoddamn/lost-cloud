@@ -10,6 +10,9 @@ final class RecommendationsStore: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var failed = false
 
+    /// Shelves that have already played their entrance, so recycling a row never repeats it.
+    var revealedShelves: Set<String> = []
+
     private var loadedServer: URL?
     private var loadTask: Task<Void, Never>?
 
@@ -21,6 +24,7 @@ final class RecommendationsStore: ObservableObject {
         remote = []
         loading = false
         failed = false
+        revealedShelves = []
     }
 
     func loadIfNeeded(library: LibraryStore) async {
@@ -33,28 +37,30 @@ final class RecommendationsStore: ObservableObject {
     func reload(library: LibraryStore) async {
         loadTask?.cancel()
         let server = library.serverURL
-        loading = true
-        failed = false
+        withMotion {
+            loading = true
+            failed = false
+        }
 
         let task = Task { @MainActor in
             defer {
                 if library.serverURL == server {
-                    loading = false
+                    withMotion { loading = false }
                 }
             }
             async let stations: MixPage = library.request("/api/discovery/mixes")
             if let page: MixPage = try? await library.request("/api/recommendations"),
                !Task.isCancelled, server == library.serverURL {
-                local = page.items.filter { !$0.tracks.isEmpty }
+                withMotion { local = page.items.filter { !$0.tracks.isEmpty } }
             }
             do {
                 let page = try await stations
                 guard server == library.serverURL, !Task.isCancelled else { return }
-                remote = page.items.filter { !$0.tracks.isEmpty }
+                withMotion { remote = page.items.filter { !$0.tracks.isEmpty } }
                 loadedServer = server
             } catch {
                 guard server == library.serverURL, !Task.isCancelled, !isCancellationError(error) else { return }
-                failed = true
+                withMotion { failed = true }
             }
         }
         loadTask = task
@@ -102,7 +108,7 @@ struct RecommendationSections: View {
                 HStack {
                     Text("Для вас").font(.title2.bold())
                     Spacer()
-                    if store.loading && !store.remote.isEmpty { ProgressView() }
+                    if store.loading && !store.remote.isEmpty { ProgressView().transition(.glyph) }
                     Button {
                         Task { await store.reload(library: library) }
                     } label: {
@@ -114,20 +120,26 @@ struct RecommendationSections: View {
                     .accessibilityLabel("Обновить подборки")
                 }
                 if !store.remote.isEmpty {
-                    MixShelf(mixes: store.remote, library: library, player: player, showsMiniPlayerInset: showsMiniPlayerInset)
+                    shelf("remote", store.remote)
+                        .transition(.opacity)
                 } else if store.loading {
                     ProgressView("Подбираем музыку…")
                         .frame(maxWidth: .infinity, minHeight: 84)
+                        .transition(.opacity)
                 } else if store.failed {
                     Text("Станции SoundCloud недоступны. Нажмите кнопку обновления.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+                        .transition(.opacity)
                 } else if library.tracks.isEmpty {
                     Text("Добавьте треки в медиатеку, чтобы получить персональные подборки.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+                        .transition(.opacity)
                 } else {
-                    Text("Новых треков пока нет.").foregroundColor(.secondary)
+                    Text("Новых треков пока нет.")
+                        .foregroundColor(.secondary)
+                        .transition(.opacity)
                 }
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
@@ -144,7 +156,7 @@ struct RecommendationSections: View {
 
         if !store.local.isEmpty {
             Section {
-                MixShelf(mixes: store.local, library: library, player: player, showsMiniPlayerInset: showsMiniPlayerInset)
+                shelf("local", store.local)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             } header: {
@@ -155,6 +167,17 @@ struct RecommendationSections: View {
                     .listRowInsets(EdgeInsets())
             }
         }
+    }
+
+    private func shelf(_ id: String, _ mixes: [Mix]) -> some View {
+        MixShelf(
+            mixes: mixes,
+            library: library,
+            player: player,
+            showsMiniPlayerInset: showsMiniPlayerInset,
+            revealed: store.revealedShelves.contains(id),
+            onReveal: { store.revealedShelves.insert(id) }
+        )
     }
 }
 
@@ -183,11 +206,13 @@ private struct RecentTracksShelf: View {
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button("Убрать из недавних", role: .destructive) {
-                                    library.removeRecentTrack(track)
+                                    withMotion { library.removeRecentTrack(track) }
                                 }
                             }
+                            .transition(.glyph)
                         }
                     }
+                    .motion(value: recentStore.tracks.map(\.id))
                 }
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
@@ -208,12 +233,30 @@ private struct MixShelf: View {
     let library: LibraryStore
     let player: PlayerStore
     let showsMiniPlayerInset: Bool
+    let onReveal: () -> Void
     @ScaledMetric(relativeTo: .body) private var preferredSize: CGFloat = 154
+    @State private var shown: Bool
+
+    init(
+        mixes: [Mix],
+        library: LibraryStore,
+        player: PlayerStore,
+        showsMiniPlayerInset: Bool,
+        revealed: Bool,
+        onReveal: @escaping () -> Void
+    ) {
+        self.mixes = mixes
+        self.library = library
+        self.player = player
+        self.showsMiniPlayerInset = showsMiniPlayerInset
+        self.onReveal = onReveal
+        self._shown = State(initialValue: revealed)
+    }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 14) {
-                ForEach(mixes) { mix in
+                ForEach(Array(mixes.enumerated()), id: \.element.id) { index, mix in
                     if let first = mix.tracks.first {
                         MixTile(
                             mix: mix,
@@ -223,10 +266,18 @@ private struct MixShelf: View {
                             size: min(preferredSize, 205),
                             showsMiniPlayerInset: showsMiniPlayerInset
                         )
+                        .opacity(shown ? 1 : 0)
+                        .offset(y: shown ? 0 : 14)
+                        .motion(AppMotion.standard.delay(Double(min(index, 4)) * 0.05), value: shown)
                     }
                 }
             }
             .padding(.vertical, 2)
+        }
+        .onAppear {
+            guard !shown else { return }
+            shown = true
+            onReveal()
         }
     }
 }
@@ -405,11 +456,13 @@ private struct MixArtwork: View {
                     return MixArtworkComposer.cached(for: cacheKey)
                 }()
 
-                Group {
+                ZStack {
                     if let displayed {
                         Image(uiImage: displayed)
                             .resizable()
                             .scaledToFill()
+                            .zIndex(1)
+                            .transition(.opacity)
                     } else if let first = sources.first {
                         DirectTrackArtwork(
                             trackID: first.id,
@@ -419,6 +472,11 @@ private struct MixArtwork: View {
                             corner: 0,
                             preferredPixels: pixelSize
                         )
+                        // Stays opaque underneath until the mosaic has fully covered it.
+                        .transition(.asymmetric(
+                            insertion: .identity,
+                            removal: .opacity.animation(.linear(duration: 0.05).delay(0.3))
+                        ))
                     }
                 }
                 .task(id: cacheKey) {
@@ -460,7 +518,7 @@ private struct MixArtwork: View {
                         )
                     }.value
                     guard !Task.isCancelled, let rendered else { return }
-                    composite = (cacheKey, rendered)
+                    withMotion(.easeOut(duration: 0.3)) { composite = (cacheKey, rendered) }
                 }
             } else {
                 TrackArtwork(
@@ -634,20 +692,20 @@ private struct AccountCollections: View {
                     Text("Пока нет доступных подборок.").foregroundColor(.secondary)
                 }
             } else if failed {
-                Button("Обновить подборки аккаунта") { failed = false }
+                Button("Обновить подборки аккаунта") { withMotion { failed = false } }
             } else {
                 ProgressView().task {
                     let server = library.serverURL
                     do {
                         let response: Page = try await library.request("/api/soundcloud/library")
-                        if !Task.isCancelled, library.serverURL == server { page = response }
+                        if !Task.isCancelled, library.serverURL == server { withMotion { page = response } }
                     } catch NativeAPIError.server(statusCode: 401, message: _) {
                         if !Task.isCancelled, library.serverURL == server {
-                            failed = true
+                            withMotion { failed = true }
                             await library.refresh()
                         }
                     } catch {
-                        if !Task.isCancelled, library.serverURL == server { failed = true }
+                        if !Task.isCancelled, library.serverURL == server { withMotion { failed = true } }
                     }
                 }
             }
@@ -667,7 +725,7 @@ struct AccountDestination: View {
     @State private var failed = false
 
     var body: some View {
-        Group {
+        ZStack {
             if let tracks, !tracks.isEmpty {
                 MixTracks(
                     title: title,
@@ -676,11 +734,12 @@ struct AccountDestination: View {
                     player: player,
                     showsMiniPlayerInset: showsMiniPlayerInset
                 )
+                .transition(.opacity)
             } else if failed {
                 VStack(spacing: 16) {
                     Text("SoundCloud не предоставил треки для воспроизведения.")
                         .multilineTextAlignment(.center)
-                    Button("Повторить") { failed = false }
+                    Button("Повторить") { withMotion { failed = false } }
                 }
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -698,11 +757,13 @@ struct AccountDestination: View {
                         do {
                             let result = try await SoundCloudSelection.load(url, library: library)
                             if !Task.isCancelled, library.serverURL == server {
-                                tracks = result
-                                failed = result.isEmpty
+                                withMotion {
+                                    tracks = result
+                                    failed = result.isEmpty
+                                }
                             }
                         } catch {
-                            if !Task.isCancelled, library.serverURL == server { failed = true }
+                            if !Task.isCancelled, library.serverURL == server { withMotion { failed = true } }
                         }
                     }
             }

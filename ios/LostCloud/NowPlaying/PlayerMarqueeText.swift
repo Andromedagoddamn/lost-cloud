@@ -198,24 +198,19 @@ struct PlayerMarqueeText: View {
                     .opacity(0)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .leading) {
-                        if shouldScroll {
-                            TimelineView(.animation(minimumInterval: nil, paused: freezeLayout)) { context in
+                        if isOverflowing {
+                            // One text for both states, so a pause glides back from wherever it stopped.
+                            TimelineView(.animation(minimumInterval: nil, paused: !shouldScroll)) { context in
                                 let elapsed = max(0, context.date.timeIntervalSince(startDate))
-                                let x = PlayerMarqueeMath.offset(
-                                    elapsed: elapsed,
-                                    overflow: overflow
-                                )
+                                let x = shouldScroll ? PlayerMarqueeMath.offset(elapsed: elapsed, overflow: overflow) : 0
                                 Text(text)
                                     .font(font)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .offset(x: x)
                             }
-                        } else if isOverflowing {
-                            Text(text)
-                                .font(font)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                            .id(trackID)
+                            .transition(.identity)
                         } else {
                             Text(text)
                                 .font(font)
@@ -225,6 +220,7 @@ struct PlayerMarqueeText: View {
                     }
                     .clipped()
                     .modifier(MarqueeEdgeFade(active: isOverflowing, fadeLeading: shouldScroll))
+                    .animation(shouldScroll ? nil : .easeOut(duration: 0.35), value: shouldScroll)
             }
         }
         .background(

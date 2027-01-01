@@ -32,6 +32,7 @@ struct NowPlayingTopBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Таймер сна: \(timerLabel)")
                 .accessibilityHint("Открыть очередь и таймер сна")
+                .transition(.scale(scale: 0.5, anchor: .leading).combined(with: .opacity))
             }
 
             Spacer(minLength: 8)
@@ -55,6 +56,7 @@ struct NowPlayingTopBar: View {
             }
             .accessibilityLabel("Действия с треком")
         }
+        .motion(value: sleepTimer.isActive)
         .frame(width: width, height: 44)
     }
 }
@@ -175,6 +177,7 @@ struct NowPlayingExtrasRow: View {
     let onCycleRepeat: () -> Void
     let onShareFile: () -> Void
     let onShareLink: () -> Void
+    @GestureState private var pressingLyrics = false
 
     init(
         track: Track,
@@ -238,7 +241,7 @@ struct NowPlayingExtrasRow: View {
 
             Spacer(minLength: 0)
 
-            Group {
+            ZStack {
                 switch archiveState {
                 case .idle:
                     Button(action: triggerAddToLibrary) {
@@ -249,17 +252,20 @@ struct NowPlayingExtrasRow: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Добавить в медиатеку")
+                    .transition(.glyph)
                 case .saving:
                     ProgressView()
                         .frame(width: 44, height: 44)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Добавляем в медиатеку")
+                        .transition(.glyph)
                 case .saved:
                     Image(systemName: "checkmark")
                         .foregroundColor(libraryAccent)
                         .frame(width: 44, height: 44)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("В медиатеке")
+                        .transition(.glyph)
                 case .failed:
                     Button(action: triggerAddToLibrary) {
                         Image(systemName: "exclamationmark.circle")
@@ -269,8 +275,10 @@ struct NowPlayingExtrasRow: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Повторить добавление в медиатеку")
+                    .transition(.glyph)
                 }
             }
+            .motion(value: archiveState)
 
             Spacer(minLength: 0)
 
@@ -282,6 +290,7 @@ struct NowPlayingExtrasRow: View {
                     .foregroundColor(shuffle ? libraryAccent : .secondary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+                    .motion(value: shuffle)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Перемешивание")
@@ -293,10 +302,13 @@ struct NowPlayingExtrasRow: View {
                 AppHaptics.lightImpact()
                 onCycleRepeat()
             } label: {
-                Image(systemName: repeatMode == .one ? "repeat.1" : "repeat")
-                    .foregroundColor(repeatMode == .off ? .secondary : libraryAccent)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                Crossfade(id: repeatMode == .one) {
+                    Image(systemName: repeatMode == .one ? "repeat.1" : "repeat")
+                }
+                .foregroundColor(repeatMode == .off ? .secondary : libraryAccent)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .motion(value: repeatMode)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Повтор")
@@ -307,7 +319,11 @@ struct NowPlayingExtrasRow: View {
             Image(systemName: "quote.bubble")
                 .foregroundStyle(.secondary)
                 .frame(width: 44, height: 44)
+                .modifier(PressFeedback(pressed: pressingLyrics, scale: 0.85, dim: 0.55))
                 .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0).updating($pressingLyrics) { _, pressing, _ in pressing = true }
+                )
                 .gesture(LongPressGesture(minimumDuration: 0.55).exclusively(before: TapGesture()).onEnded { result in
                     AppHaptics.lightImpact()
                     switch result {

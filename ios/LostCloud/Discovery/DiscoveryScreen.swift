@@ -27,6 +27,36 @@ struct DiscoveryScreen: View {
     @State private var localFilterGeneration: UInt64 = 0
 
     @State private var artistDestination: ArtistDestination?
+    /// Mirrors a non-empty query inside an animated transaction for the toolbar button.
+    @State private var showsSubmit = false
+
+    private struct LayoutKey: Equatable {
+        let libraryError: String?
+        let typing: Bool
+        let searched: Bool
+        let suggestions: [String]
+        let artists: Int
+        let artistsBusy: Bool
+        let artistError: String?
+        let moreArtists: Bool
+        let allArtists: Bool
+        let tracks: TrackPages.MotionKey
+    }
+
+    private var layoutKey: LayoutKey {
+        LayoutKey(
+            libraryError: library.errorMessage,
+            typing: !trimmedQuery.isEmpty,
+            searched: searched,
+            suggestions: localSuggestions.map(\.id),
+            artists: searchedArtists.count,
+            artistsBusy: artistSearchBusy,
+            artistError: artistSearchError,
+            moreArtists: artistNextOffset != nil,
+            allArtists: showAllArtists,
+            tracks: pages.motionKey
+        )
+    }
 
     init(library: LibraryStore, player: PlayerStore) {
         self._library = ObservedObject(wrappedValue: library)
@@ -60,6 +90,7 @@ struct DiscoveryScreen: View {
                 searchResultSections
             }
         }
+        .motion(value: layoutKey)
         .listStyle(.insetGrouped)
         .screenCanvas()
         .navigationTitle("Поиск")
@@ -69,6 +100,9 @@ struct DiscoveryScreen: View {
         }
         .onChange(of: query) { newValue in
             let term = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if showsSubmit == term.isEmpty {
+                withMotion { showsSubmit = !term.isEmpty }
+            }
             if searched && term == activeSearchTerm { return }
             resetSearch()
             updateLocalSuggestions(for: term)
@@ -104,9 +138,13 @@ struct DiscoveryScreen: View {
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if !trimmedQuery.isEmpty {
-                    Button(SoundCloudSelection.isLink(trimmedQuery) ? "Открыть" : "Найти") { submitSearch() }
-                        .disabled(pages.busy && pages.items.isEmpty)
+                if showsSubmit {
+                    let isLink = SoundCloudSelection.isLink(trimmedQuery)
+                    Button { submitSearch() } label: {
+                        Crossfade(id: isLink, alignment: .trailing) { Text(isLink ? "Открыть" : "Найти") }
+                    }
+                    .disabled(pages.busy && pages.items.isEmpty)
+                    .transition(.opacity)
                 }
             }
         }
@@ -364,12 +402,12 @@ struct DiscoveryScreen: View {
 
     private func removeHistory(_ term: String) {
         AppHaptics.lightImpact()
-        history = SearchHistoryStore.remove(term, for: library.serverURL)
+        withMotion { history = SearchHistoryStore.remove(term, for: library.serverURL) }
     }
 
     private func clearHistory() {
         AppHaptics.lightImpact()
-        history = SearchHistoryStore.clear(for: library.serverURL)
+        withMotion { history = SearchHistoryStore.clear(for: library.serverURL) }
     }
 
     private func submitSearch() {

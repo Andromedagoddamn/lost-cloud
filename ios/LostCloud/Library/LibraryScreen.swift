@@ -26,6 +26,10 @@ struct LibraryScreen: View {
     @State private var artworkPrefetchTask: Task<Void, Never>?
     @State private var filteringTask: Task<Void, Never>?
     @State private var visibleTracker = VisibleRowsTracker()
+    /// Query and filter of the last empty result, kept on screen while the next one is computed.
+    @State private var emptyContext: EmptyContext?
+    /// Held by reference and observed by rows only, so a fade never re-evaluates the list.
+    @State private var rowsReveal = RowsReveal()
 
     // Reveal in library
     @State private var queuedRevealTrack: Track?
@@ -90,6 +94,33 @@ struct LibraryScreen: View {
         _playerError = State(initialValue: player.errorMessage)
         _wasSyncRunning = State(initialValue: library.status?.syncRunning == true)
         _trackedRunID = State(initialValue: library.status?.activeRunID)
+    }
+
+    private struct EmptyContext {
+        let query: String
+        let filter: LibraryFilter
+    }
+
+    private struct BannerKey: Equatable {
+        let temporaryReveal: Bool
+        let prompt: RevealPrompt?
+        let deleting: Bool
+        let deleteFailures: Int?
+        let station: Bool
+        let libraryError: String?
+        let playerError: String?
+    }
+
+    private var bannerKey: BannerKey {
+        BannerKey(
+            temporaryReveal: temporaryRevealActive,
+            prompt: revealPrompt,
+            deleting: batchDeleteRunning,
+            deleteFailures: batchDeleteReport?.failed.count,
+            station: stationLoading,
+            libraryError: library.tracks.isEmpty ? nil : library.errorMessage,
+            playerError: playerError
+        )
     }
 
     private var effectiveFilter: LibraryFilter { temporaryRevealActive ? .all : activeFilter }
@@ -175,6 +206,7 @@ struct LibraryScreen: View {
                 )
                 tracksSection
             }
+            .motion(value: bannerKey)
             .listStyle(.insetGrouped)
             .screenCanvas()
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -224,13 +256,13 @@ struct LibraryScreen: View {
                 if isVisible { captureRouterReveal(proxy: proxy) }
             }
             .onChange(of: query) { _ in
-                if !temporaryRevealActive { updateDisplayed() }
+                if !temporaryRevealActive { updateDisplayed(motion: .rows) }
             }
-            .onChange(of: sort) { _ in updateDisplayed() }
+            .onChange(of: sort) { _ in updateDisplayed(motion: .reorder) }
             .onChange(of: activeFilter) { _ in
-                if !temporaryRevealActive { updateDisplayed() }
+                if !temporaryRevealActive { updateDisplayed(motion: .rows) }
             }
-            .onChange(of: library.catalogRevision) { _ in updateDisplayed() }
+            .onChange(of: library.catalogRevision) { _ in updateDisplayed(motion: .catalog) }
             .onChange(of: library.status?.syncRunning) { running in
                 handleSyncStateChange(running: running == true, activeRunID: library.status?.activeRunID)
             }
@@ -268,7 +300,7 @@ struct LibraryScreen: View {
                 resolveQueuedRevealIfReady(proxy: proxy)
             }
             .onReceive(player.offline.$offlineTracks) { tracks in
-                if effectiveFilter == .offline { updateDisplayed(offlineSnapshot: tracks) }
+                if effectiveFilter == .offline { updateDisplayed(offlineSnapshot: tracks, motion: .catalog) }
             }
             .onReceive(player.$current) { _ in if stationLoading { cancelStation() } }
             .onReceive(player.$errorMessage) { msg in if playerError != msg { playerError = msg } }
@@ -341,11 +373,12 @@ struct LibraryScreen: View {
         Section {
             if library.isLoading && displayed.isEmpty && library.tracks.isEmpty {
                 HStack { Spacer(); ProgressView("Загружаем медиатеку…"); Spacer() }.padding(.vertical, 30)
-            } else if displayed.isEmpty && !isFiltering {
+            } else if displayed.isEmpty && (!isFiltering || emptyContext != nil) {
+                let held = isFiltering ? emptyContext : nil
                 LibraryEmptyState(
                     library: library,
-                    effectiveQuery: effectiveQuery,
-                    effectiveFilter: effectiveFilter,
+                    effectiveQuery: held?.query ?? effectiveQuery,
+                    effectiveFilter: held?.filter ?? effectiveFilter,
                     hasConfiguredProfile: hasConfiguredProfile,
                     isSyncRunning: isSyncRunning,
                     startingSync: startingSync,
@@ -373,6 +406,7 @@ struct LibraryScreen: View {
                 Spacer()
                 Text("\(displayed.count)").monospacedDigit()
             }
+            .transaction { $0.animation = nil }
         }
     }
 
@@ -417,6 +451,7 @@ struct LibraryScreen: View {
         }
         .id(item.id)
         .buttonStyle(.plain)
+        .modifier(RowsRevealEffect(reveal: rowsReveal))
         .listRowBackground(isHighlighted ? libraryAccent.opacity(0.18) : nil)
         .onAppear {
             visibleTracker.insert(track.id)
@@ -521,7 +556,7 @@ struct LibraryScreen: View {
             next.insert(track.id, at: 0)
         }
         setPins(next, server: library.serverURL)
-        updateDisplayed()
+        updateDisplayed(motion: .rows)
     }
 
     private func startStation(_ track: Track) {
@@ -854,7 +889,18 @@ struct LibraryScreen: View {
         updateDisplayed()
     }
 
-    private func updateDisplayed(offlineSnapshot: [Track]? = nil) {
+    private enum ListMotion {
+        /// Replace the contents at once.
+        case none
+        /// Rows leave, arrive and close up in place.
+        case rows
+        /// A refresh from outside: animate small changes, never a whole new catalog.
+        case catalog
+        /// Nearly every row changes its place.
+        case reorder
+    }
+
+    private func updateDisplayed(offlineSnapshot: [Track]? = nil, motion: ListMotion = .none) {
         artworkPrefetchTask?.cancel()
         let filter = effectiveFilter
         let source: [Track] = (filter == .offline) ? (offlineSnapshot ?? player.offlineTracks) : library.tracks
@@ -869,6 +915,7 @@ struct LibraryScreen: View {
             displayedRevision &+= 1
             visibleTracker.clear()
             if isSelecting { selectedIDs.removeAll() }
+            emptyContext = nil
             isFiltering = false
             return
         }
@@ -894,20 +941,44 @@ struct LibraryScreen: View {
                 work.cancel()
             }
             guard !Task.isCancelled, library.serverURL == server else { return }
-            displayed = result
-            displayedItems = items
             let indexMap = Dictionary(
                 result.enumerated().map { ($0.element.id, $0.offset) },
                 uniquingKeysWith: { first, _ in first }
             )
-            displayedIndex = indexMap
-            if isSelecting {
-                selectedIDs = selectedIDs.filter { indexMap[$0] != nil }
+            let apply = {
+                displayed = result
+                displayedItems = items
+                displayedIndex = indexMap
+                if isSelecting {
+                    selectedIDs = selectedIDs.filter { indexMap[$0] != nil }
+                }
+                displayedRevision &+= 1
+                emptyContext = result.isEmpty ? EmptyContext(query: currentQuery, filter: filter) : nil
+                isFiltering = false
             }
-            displayedRevision &+= 1
-            isFiltering = false
+            // A queued scroll needs the final row positions straight away.
+            switch pendingScrollTrackID == nil ? motion : .none {
+            case .rows:
+                withMotion { apply() }
+            case .catalog where Self.changedRows(from: displayedIndex, to: indexMap) <= 200:
+                withMotion { apply() }
+            case .reorder where result.count <= 200:
+                withMotion { apply() }
+            case .reorder:
+                apply()
+                rowsReveal.play()
+            case .none, .catalog:
+                apply()
+            }
             prefetchArtwork(around: 0, force: true)
         }
+    }
+
+    /// Added and removed rows, or everything when the list was or becomes empty.
+    nonisolated private static func changedRows(from old: [String: Int], to new: [String: Int]) -> Int {
+        guard !old.isEmpty, !new.isEmpty else { return .max }
+        let removed = old.keys.reduce(0) { new[$1] == nil ? $0 + 1 : $0 }
+        return removed + new.count - (old.count - removed)
     }
 
     private func prefetchArtwork(around index: Int, force: Bool = false) {

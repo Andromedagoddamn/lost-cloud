@@ -31,6 +31,14 @@ struct StatisticsMonthlyRecapSheet: View {
     @State private var requestID = UUID()
     @State private var shareItem: ShareImageItem?
     @State private var initialServer: URL
+    /// Direction of the last month change. Set together with the month, so both cards move the same way.
+    @State private var movesForward = true
+
+    private enum Phase: Equatable {
+        case undecided, loading, failed
+        case unsupported(month: String)
+        case card(month: String)
+    }
 
     init(
         store: LibraryStore,
@@ -77,11 +85,28 @@ struct StatisticsMonthlyRecapSheet: View {
         return next <= latestAllowedMonth
     }
 
-    private var recap: MonthlyRecapData? {
-        guard let response, response.matches(.calendarMonth(selectedMonth)) else { return nil }
+    /// The answer lags behind `selectedMonth` until the next one arrives, so the card follows its own month.
+    private var phase: Phase {
+        guard let response, let month = loadedMonthKey?.selection.monthString else {
+            if loading { return .loading }
+            return error == nil ? .undecided : .failed
+        }
+        return response.matches(.calendarMonth(month)) ? .card(month: month) : .unsupported(month: month)
+    }
+
+    private var pageTransition: AnyTransition {
+        let distance: CGFloat = movesForward ? 48 : -48
+        return .asymmetric(
+            insertion: .offset(x: distance).combined(with: .opacity),
+            removal: .offset(x: -distance).combined(with: .opacity)
+        )
+    }
+
+    private func recap(for month: String) -> MonthlyRecapData? {
+        guard let response, response.matches(.calendarMonth(month)) else { return nil }
         let offlineMap = Dictionary(offline.offlineTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return StatisticsAnalytics.buildMonthlyRecap(
-            month: selectedMonth,
+            month: month,
             response: response,
             libraryLookup: { store.track(withID: $0) },
             offlineLookup: { offlineMap[$0] }
@@ -94,76 +119,34 @@ struct StatisticsMonthlyRecapSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     monthNavigator
 
-                    if loading && response == nil {
-                        HStack {
-                            Spacer()
+                    ZStack(alignment: .top) {
+                        switch phase {
+                        case .undecided:
+                            Color.clear.frame(height: 1)
+                        case .loading:
                             ProgressView("Готовим карточку месяца…")
                                 .font(.subheadline)
                                 .foregroundColor(palette.secondaryText)
-                            Spacer()
-                        }
-                        .padding(.vertical, 56)
-                    } else if let error = error, response == nil {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(error)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 56)
+                                .transition(.opacity)
+                        case .failed:
+                            failedContent.transition(.opacity)
+                        case .unsupported(let month):
+                            Text("Этот сервер не поддерживает итоги по календарному месяцу. Обновите сервер, чтобы сформировать карточку месяца.")
                                 .font(.subheadline)
-                                .foregroundColor(.red)
-                            Button("Повторить") {
-                                Task {
-                                    await listening.flush()
-                                    await loadMonth(for: currentMonthKey, showBlockingError: true)
-                                }
-                            }
-                            .font(.subheadline.weight(.semibold))
-                        }
-                    } else if let response = response, !response.matches(.calendarMonth(selectedMonth)) {
-                        Text("Этот сервер не поддерживает итоги по календарному месяцу. Обновите сервер, чтобы сформировать карточку месяца.")
-                            .font(.subheadline)
-                            .foregroundColor(palette.secondaryText)
-                            .padding(.vertical, 24)
-                    } else if let recap = recap {
-                        if let error = error {
-                            HStack {
-                                Text(error).font(.footnote).foregroundColor(.red)
-                                Spacer()
-                                Button("Повторить") {
-                                    Task {
-                                        await listening.flush()
-                                        await loadMonth(for: currentMonthKey, showBlockingError: true)
-                                    }
-                                }
-                                .font(.footnote.weight(.semibold))
-                            }
-                        }
-
-                        StatisticsMonthlyRecapPreviewCard(recap: recap)
-
-                        if recap.isEmpty {
-                            Text("В этом месяце нет прослушиваний — карточка для отправки недоступна.")
-                                .font(.footnote)
                                 .foregroundColor(palette.secondaryText)
-                        } else {
-                            Button {
-                                let rendered = StatisticsShareCardRenderer.render(
-                                    recap: recap,
-                                    dark: palette.dark,
-                                    accent: AppAccent.currentUIColor
-                                )
-                                shareItem = ShareImageItem(image: rendered)
-                            } label: {
-                                Label("Поделиться карточкой", systemImage: "square.and.arrow.up")
-                                    .font(.headline)
-                                    .foregroundColor(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(libraryAccent)
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 24)
+                                .id(month)
+                                .transition(pageTransition)
+                        case .card(let month):
+                            cardContent(month: month)
+                                .id(month)
+                                .transition(pageTransition)
                         }
                     }
+                    .motion(value: phase)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -172,22 +155,14 @@ struct StatisticsMonthlyRecapSheet: View {
             .screenCanvas()
             .navigationTitle("Итоги месяца")
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable {
-                await listening.flush()
-                await loadMonth(for: currentMonthKey, showBlockingError: true)
-            }
+            .refreshable { await flushAndLoad(currentMonthKey, showBlockingError: true) }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Закрыть") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if #unavailable(iOS 16) {
-                        Button {
-                            Task {
-                                await listening.flush()
-                                await loadMonth(for: currentMonthKey, showBlockingError: true)
-                            }
-                        } label: {
+                        Button(action: retry) {
                             Label("Обновить", systemImage: "arrow.clockwise")
                         }
                     }
@@ -210,29 +185,92 @@ struct StatisticsMonthlyRecapSheet: View {
                 response = cached
                 error = nil
                 guard key.selection.needsBackgroundRevalidation(timeZoneID: key.timeZoneID) else { return }
-                await listening.flush()
-                guard !Task.isCancelled, key == currentMonthKey else { return }
-                await loadMonth(for: key, showBlockingError: false)
+                await flushAndLoad(key, showBlockingError: false)
                 return
             }
 
             loadedMonthKey = nil
             response = nil
-            await listening.flush()
-            guard !Task.isCancelled, key == currentMonthKey else { return }
-            await loadMonth(for: key, showBlockingError: true)
+            await flushAndLoad(key, showBlockingError: true)
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.image])
         }
     }
 
+    private var failedContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(error ?? "")
+                .font(.subheadline)
+                .foregroundColor(.red)
+            Button("Повторить", action: retry)
+                .font(.subheadline.weight(.semibold))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func cardContent(month: String) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let error {
+                HStack {
+                    Text(error).font(.footnote).foregroundColor(.red)
+                    Spacer()
+                    Button("Повторить", action: retry)
+                        .font(.footnote.weight(.semibold))
+                }
+                .transition(.opacity)
+            }
+            if let recap = recap(for: month) {
+                StatisticsMonthlyRecapPreviewCard(recap: recap)
+
+                if recap.isEmpty {
+                    Text("В этом месяце нет прослушиваний — карточка для отправки недоступна.")
+                        .font(.footnote)
+                        .foregroundColor(palette.secondaryText)
+                } else {
+                    shareButton(recap)
+                }
+            }
+        }
+        .motion(value: error)
+    }
+
+    private func shareButton(_ recap: MonthlyRecapData) -> some View {
+        Button {
+            let rendered = StatisticsShareCardRenderer.render(
+                recap: recap,
+                dark: palette.dark,
+                accent: AppAccent.currentUIColor
+            )
+            shareItem = ShareImageItem(image: rendered)
+        } label: {
+            Label("Поделиться карточкой", systemImage: "square.and.arrow.up")
+                .font(.headline)
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(libraryAccent)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func select(_ month: String) {
+        guard month != selectedMonth else { return }
+        movesForward = month > selectedMonth
+        selectedMonth = month
+    }
+
+    private func retry() {
+        Task { await flushAndLoad(currentMonthKey, showBlockingError: true) }
+    }
+
     private var monthNavigator: some View {
         HStack(spacing: 12) {
             Button {
-                if let prev = CivilDate.adjacentMonth(selectedMonth, delta: -1) {
-                    selectedMonth = prev
-                }
+                if let prev = CivilDate.adjacentMonth(selectedMonth, delta: -1) { select(prev) }
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.body.weight(.semibold))
@@ -247,7 +285,7 @@ struct StatisticsMonthlyRecapSheet: View {
             Menu {
                 ForEach(availableMonths.isEmpty ? [selectedMonth] : availableMonths, id: \.self) { ym in
                     Button {
-                        selectedMonth = ym
+                        select(ym)
                     } label: {
                         if ym == selectedMonth {
                             Label(StatisticsFormatting.monthTitle(ym), systemImage: "checkmark")
@@ -258,7 +296,7 @@ struct StatisticsMonthlyRecapSheet: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Text(StatisticsFormatting.monthTitle(selectedMonth))
+                    Crossfade(id: selectedMonth) { Text(StatisticsFormatting.monthTitle(selectedMonth)) }
                         .font(.headline)
                         .foregroundColor(palette.primaryText)
                     Image(systemName: "chevron.down")
@@ -271,9 +309,7 @@ struct StatisticsMonthlyRecapSheet: View {
             Spacer(minLength: 4)
 
             Button {
-                if let next = CivilDate.adjacentMonth(selectedMonth, delta: 1) {
-                    selectedMonth = next
-                }
+                if let next = CivilDate.adjacentMonth(selectedMonth, delta: 1) { select(next) }
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.body.weight(.semibold))
@@ -283,6 +319,21 @@ struct StatisticsMonthlyRecapSheet: View {
             .disabled(!canGoNext)
             .accessibilityLabel("Следующий месяц")
         }
+        .motion(value: selectedMonth)
+    }
+
+    /// Sending the queued listens can take a while, so the indicator covers that wait as well.
+    private func flushAndLoad(_ key: StatisticsCacheKey, showBlockingError: Bool) async {
+        let id = UUID()
+        requestID = id
+        loading = true
+        await listening.flush()
+        guard requestID == id else { return }
+        guard !Task.isCancelled, key == currentMonthKey else {
+            loading = false
+            return
+        }
+        await loadMonth(for: key, showBlockingError: showBlockingError)
     }
 
     private func loadMonth(for key: StatisticsCacheKey, showBlockingError: Bool) async {

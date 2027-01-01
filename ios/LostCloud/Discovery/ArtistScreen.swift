@@ -29,6 +29,22 @@ struct ArtistScreen: View {
         self._totalTracks = State(initialValue: profile.trackCount)
     }
 
+    private struct LayoutKey: Equatable {
+        let name: String
+        let total: Int?
+        let libraryError: String?
+        let tracks: TrackPages.MotionKey
+    }
+
+    private var layoutKey: LayoutKey {
+        LayoutKey(
+            name: displayName,
+            total: totalTracks ?? profile?.trackCount,
+            libraryError: library.errorMessage,
+            tracks: pages.motionKey
+        )
+    }
+
     private var displayName: String {
         if let name = profile?.name, !name.isEmpty { return name }
         switch source {
@@ -46,12 +62,16 @@ struct ArtistScreen: View {
                         size: 64
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(displayName)
-                            .font(.title2.weight(.bold))
+                        Crossfade(id: displayName, alignment: .leading) {
+                            Text(displayName)
+                                .font(.title2.weight(.bold))
+                        }
                         if let total = totalTracks ?? profile?.trackCount, total > 0 {
                             Text(RussianPlural.tracks(total))
-                                .font(.caption)
+                                .font(.caption.monospacedDigit())
+                                .rollingNumber()
                                 .foregroundColor(.secondary)
+                                .transition(.opacity)
                         }
                     }
                 }
@@ -80,6 +100,7 @@ struct ArtistScreen: View {
                 onLoadMore: { startLoad(append: true) }
             )
         }
+        .motion(value: layoutKey)
         .listStyle(.insetGrouped)
         .screenCanvas()
         .navigationTitle("Исполнитель")

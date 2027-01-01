@@ -43,6 +43,7 @@ struct KaraokeScreen: View {
                 }
                 .buttonStyle(.bordered)
             }
+            .motion(value: monitor.state)
             .frame(maxWidth: 480, alignment: .leading)
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -82,10 +83,12 @@ struct KaraokeScreen: View {
         switch monitor.state {
         case .idle:
             Button("Включить караоке") { monitor.start() }
+                .transition(.opacity)
         case .running:
             EmptyView()
         case .requesting:
             ProgressView("Запрашиваем доступ к микрофону…")
+                .transition(.opacity)
         case .denied:
             VStack(alignment: .leading, spacing: 12) {
                 Text("Нет доступа к микрофону. Разрешите его в настройках приложения и повторите попытку.")
@@ -95,18 +98,20 @@ struct KaraokeScreen: View {
                 }
                 Button("Повторить") { monitor.start() }
             }
+            .transition(.opacity)
         case .stopped(let message), .failed(let message):
             VStack(alignment: .leading, spacing: 12) {
                 Text(message)
                 Button("Включить снова") { monitor.start() }
             }
+            .transition(.opacity)
         }
     }
 }
 
 @MainActor
 private final class KaraokeMonitor: ObservableObject {
-    enum State {
+    enum State: Equatable {
         case idle
         case requesting
         case running

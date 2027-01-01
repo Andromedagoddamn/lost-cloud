@@ -13,6 +13,27 @@ struct SettingsScreen: View {
     @State private var connectingServer = false
     @State private var connectTask: Task<Void, Never>?
 
+    /// Anything that adds, removes or rewrites rows of the server and SoundCloud sections.
+    private struct LayoutKey: Equatable {
+        let connecting: Bool
+        let message: String?
+        let error: String?
+        let auth: String?
+        let username: String?
+        let profile: String?
+    }
+
+    private var layoutKey: LayoutKey {
+        LayoutKey(
+            connecting: connectingServer,
+            message: serverMessage,
+            error: serverError,
+            auth: store.status?.soundcloudAuth,
+            username: store.status?.soundcloudUsername,
+            profile: store.status?.profileURL
+        )
+    }
+
     var body: some View {
         Form {
             Section(header: Text("Оформление")) {
@@ -45,13 +66,21 @@ struct SettingsScreen: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityLabel("Адрес сервера")
-                Button(connectingServer ? "Подключаем…" : "Подключить сервер", action: changeServer)
-                    .disabled(connectingServer || serverText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(action: changeServer) {
+                    Crossfade(id: connectingServer, alignment: .leading) {
+                        Text(connectingServer ? "Подключаем…" : "Подключить сервер")
+                    }
+                }
+                .disabled(connectingServer || serverText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if let serverError {
-                    Text(serverError).font(.footnote).foregroundColor(.red)
+                    Crossfade(id: serverError, alignment: .leading) {
+                        Text(serverError).font(.footnote).foregroundColor(.red)
+                    }
                 }
                 if let serverMessage {
-                    Text(serverMessage).font(.footnote).foregroundColor(.secondary)
+                    Crossfade(id: serverMessage, alignment: .leading) {
+                        Text(serverMessage).font(.footnote).foregroundColor(.secondary)
+                    }
                 }
             }
 
@@ -98,6 +127,7 @@ struct SettingsScreen: View {
                 onClearAutomatic: { player.clearAutomatic() }
             )
         }
+        .motion(value: layoutKey)
         .screenCanvas()
         .navigationTitle("Настройки")
         .task(id: store.serverURL) {

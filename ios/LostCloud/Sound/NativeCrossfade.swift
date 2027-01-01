@@ -11,6 +11,8 @@ struct TransitionControl: View {
     @State private var draft: FadeEdit?
     @State private var editing = false
     @State private var input = ""
+    /// Mirrors `currentHint` inside an animated transaction, because the footer row belongs to the list.
+    @State private var hint: String?
     @FocusState private var focused: Bool
 
     private var dark: Bool { scheme == .dark }
@@ -20,11 +22,18 @@ struct TransitionControl: View {
     private var entered: Double? {
         PlaybackSettings.parseCrossfade(input, allowZero: true)
     }
+    private var canReset: Bool {
+        player.fadeCurves != FadeCurves() || player.crossfadeSeconds != PlaybackSettings.defaultCrossfade
+    }
+    private var currentHint: String? {
+        if editing && entered == nil { return "От 0 до 12 секунд, до двух знаков после запятой." }
+        return value.seconds == 0 ? "Без наложения. Сдвиньте дорожки друг к другу." : nil
+    }
 
     var body: some View {
         Section {
             VStack(spacing: 4) {
-                FadeGraph(
+                MorphingFadeGraph(
                     value: value,
                     dark: dark,
                     accentRGB: accentRGB,
@@ -50,60 +59,90 @@ struct TransitionControl: View {
                     )
                 }
 
-                HStack(spacing: 8) {
+                ZStack {
                     if editing {
-                        Button("Отмена") { editing = false }
-                        TextField("0–12 с", text: $input)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.center)
-                            .focused($focused)
-                            .onAppear { focused = true }
-                        Button("Готово") {
-                            if let entered { player.crossfadeSeconds = entered }
-                            editing = false
-                        }
-                        .disabled(entered == nil)
+                        manualEntry.transition(.opacity)
                     } else {
-                        Text("Кроссфейд").font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 0)
-                        if player.fadeCurves != FadeCurves() || player.crossfadeSeconds != PlaybackSettings.defaultCrossfade {
-                            Button {
-                                center = 160
-                                player.fadeCurves = FadeCurves()
-                                player.crossfadeSeconds = PlaybackSettings.defaultCrossfade
-                            } label: {
-                                Image(systemName: "arrow.counterclockwise").frame(width: 38, height: 44)
-                            }
-                            .accessibilityLabel("Сбросить кривые и время")
-                        }
-                        Button {
-                            input = PlaybackSettings.crossfadeNumber(value.seconds)
-                            editing = true
-                        } label: {
-                            Text(PlaybackSettings.crossfadeLabel(value.seconds)).monospacedDigit()
-                                .font(.subheadline.weight(.semibold)).foregroundColor(AppAccent.color(accentRGB))
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(dark ? Color(white: 0.17) : Color.white, in: Capsule())
-                                .frame(minHeight: 44)
-                        }
+                        summary.transition(.opacity)
                     }
                 }
+                .frame(minHeight: 44)
                 .buttonStyle(.borderless)
                 .padding(.leading, 14).padding(.trailing, 7)
                 .background(dark ? Color(white: 0.09) : Color(uiColor: .systemGroupedBackground), in: Capsule())
             }
             .padding(.vertical, 6)
-            .onChange(of: player.crossfadeSeconds) { seconds in
-                let half = seconds * 9
-                center = min(min(296 - half, 240 + half), max(max(24 + half, 80 - half), center))
-            }
+            .onChange(of: player.crossfadeSeconds) { center = FadeEdit.settled(center, seconds: $0) }
+            .onAppear { hint = currentHint }
+            .onChange(of: currentHint) { next in withMotion { hint = next } }
             .listRowBackground(dark ? Color.black : Color.white)
         } header: {
             if showsHeader { Text("Переходы") }
         } footer: {
-            if editing && entered == nil { Text("От 0 до 12 секунд, до двух знаков после запятой.") }
-            else if value.seconds == 0 { Text("Без наложения. Сдвиньте дорожки друг к другу.") }
+            if let hint {
+                Crossfade(id: hint, alignment: .leading) { Text(hint) }
+            }
         }
+    }
+
+    private var manualEntry: some View {
+        HStack(spacing: 8) {
+            Button("Отмена") { stopEditing() }
+            TextField("0–12 с", text: $input)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.center)
+                .focused($focused)
+                .onAppear { focused = true }
+            Button("Готово") {
+                let seconds = entered
+                stopEditing()
+                guard let seconds else { return }
+                withMotion {
+                    // Both move in one step, otherwise the late correction would cut the morph short.
+                    center = FadeEdit.settled(center, seconds: seconds)
+                    player.crossfadeSeconds = seconds
+                }
+            }
+            .disabled(entered == nil)
+        }
+    }
+
+    private var summary: some View {
+        HStack(spacing: 8) {
+            Text("Кроссфейд").font(.subheadline.weight(.semibold))
+            Spacer(minLength: 0)
+            if canReset {
+                Button {
+                    withMotion {
+                        center = 160
+                        player.fadeCurves = FadeCurves()
+                        player.crossfadeSeconds = PlaybackSettings.defaultCrossfade
+                    }
+                } label: {
+                    Image(systemName: "arrow.counterclockwise").frame(width: 38, height: 44)
+                }
+                .accessibilityLabel("Сбросить кривые и время")
+                .transition(.glyph)
+            }
+            Button {
+                input = PlaybackSettings.crossfadeNumber(value.seconds)
+                withMotion { editing = true }
+            } label: {
+                Text(PlaybackSettings.crossfadeLabel(value.seconds)).monospacedDigit()
+                    .rollingNumber()
+                    .font(.subheadline.weight(.semibold)).foregroundColor(AppAccent.color(accentRGB))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(dark ? Color(white: 0.17) : Color.white, in: Capsule())
+                    .frame(minHeight: 44)
+            }
+        }
+        .motion(value: canReset)
+    }
+
+    private func stopEditing() {
+        // The outgoing field stays on screen for a moment, so the keyboard has to be released explicitly.
+        focused = false
+        withMotion { editing = false }
     }
 }
 
@@ -117,9 +156,31 @@ private struct FadeEdit: Equatable {
     mutating func slide(_ dx: Double, incoming: Bool) {
         let old = seconds
         seconds = min(12, max(0, seconds + (incoming ? -dx : dx) / 18))
-        center += (seconds - old) * (incoming ? -9 : 9)
+        center = Self.settled(center + (seconds - old) * (incoming ? -9 : 9), seconds: seconds)
+    }
+
+    /// Keeps the overlap of the given length inside the drawing.
+    static func settled(_ center: Double, seconds: Double) -> Double {
         let half = seconds * 9
-        center = min(min(296 - half, 240 + half), max(max(24 + half, 80 - half), center))
+        return min(min(296 - half, 240 + half), max(max(24 + half, 80 - half), center))
+    }
+
+    var vector: AnimatableVector {
+        get {
+            AnimatableVector(values: [
+                seconds, center,
+                curves.outgoing.position, curves.outgoing.power,
+                curves.incoming.position, curves.incoming.power,
+            ])
+        }
+        set {
+            let values = newValue.values
+            guard values.count == 6 else { return }
+            seconds = values[0]
+            center = values[1]
+            curves.outgoing = FadeShape(position: values[2], power: values[3])
+            curves.incoming = FadeShape(position: values[4], power: values[5])
+        }
     }
 
     func point(_ t: Double, _ incoming: Bool) -> CGPoint {
@@ -131,6 +192,32 @@ private struct FadeEdit: Equatable {
         let p = point(incoming ? curves.incoming.position : curves.outgoing.position, incoming)
         let x = incoming ? max(p.x + 6, start + 36) : min(p.x - 6, end - 36)
         return CGPoint(x: x, y: p.y + 16)
+    }
+}
+
+/// Hands the UIKit drawing every intermediate value while a reset or a typed time is animated.
+private struct MorphingFadeGraph: View, Animatable {
+    var value: FadeEdit
+    let dark: Bool
+    let accentRGB: Int
+    let accent: UIColor
+    let update: (FadeEdit) -> Void
+    let finish: (FadeEdit?) -> Void
+
+    var animatableData: AnimatableVector {
+        get { value.vector }
+        set { value.vector = newValue }
+    }
+
+    var body: some View {
+        FadeGraph(
+            value: value,
+            dark: dark,
+            accentRGB: accentRGB,
+            accent: accent,
+            update: update,
+            finish: finish
+        )
     }
 }
 

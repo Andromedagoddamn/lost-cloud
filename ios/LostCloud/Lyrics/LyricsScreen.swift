@@ -19,8 +19,12 @@ struct LyricsScreen: View {
     @State private var refreshNonce = 0
     @State private var refreshTrackID: String?
     @State private var loadedTrackID: String?
+    /// Nothing is known about a track until its saved lyrics have been read.
+    @State private var checkedCache = false
     @State private var loadingID = UUID()
     @GestureState private var dismissDragOffset: CGFloat = 0
+    /// Keeps the content where the finger left it while the screen slides away.
+    @State private var releasedOffset: CGFloat = 0
 
     private var activeProvider: LyricsProvider? {
         loadedTrackID == player.current?.id ? (selected ?? automaticProvider) : nil
@@ -32,7 +36,16 @@ struct LyricsScreen: View {
     }
 
     private var isSearching: Bool {
-        isLoading && activeDocument == nil
+        activeDocument == nil && (isLoading || !checkedCache || loadedTrackID != player.current?.id)
+    }
+
+    private enum Stage: Equatable {
+        case document(String), searching, empty
+    }
+
+    private var stage: Stage {
+        if let source = activeProvider, activeDocument != nil { return .document(source.id) }
+        return isSearching ? .searching : .empty
     }
 
     var body: some View {
@@ -77,7 +90,7 @@ struct LyricsScreen: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: activeProvider)
+                        .motion(.easeInOut(duration: 0.28), value: stage)
 
                         if let document = activeDocument, document.synchronized, !follow {
                             returnToCurrentPill
@@ -94,7 +107,7 @@ struct LyricsScreen: View {
                     bottomDock(track: track)
                 }
             }
-            .offset(y: dismissDragOffset)
+            .offset(y: max(dismissDragOffset, releasedOffset))
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85), value: dismissDragOffset == 0)
         }
         .foregroundStyle(.white)
@@ -126,27 +139,30 @@ struct LyricsScreen: View {
                 .accessibilityHidden(true)
 
             HStack(spacing: 12) {
-                DirectTrackArtwork(
-                    trackID: track.id,
-                    local: artworkURLs?.local,
-                    remote: artworkURLs?.remote,
-                    size: 46,
-                    corner: 9
-                )
-                .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+                Crossfade(id: track.id, alignment: .leading) {
+                    HStack(spacing: 12) {
+                        DirectTrackArtwork(
+                            trackID: track.id,
+                            local: artworkURLs?.local,
+                            remote: artworkURLs?.remote,
+                            size: 46,
+                            corner: 9
+                        )
+                        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(track.artist)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(track.artist)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-
-                Spacer(minLength: 8)
 
                 Button {
                     dismiss()
@@ -177,6 +193,7 @@ struct LyricsScreen: View {
             .onEnded { value in
                 let shouldDismiss = value.translation.height > 90 || value.predictedEndTranslation.height > 180
                 if shouldDismiss {
+                    releasedOffset = max(0, value.translation.height * 0.65)
                     dismiss()
                 }
             }
@@ -330,6 +347,12 @@ struct LyricsScreen: View {
             .filter { hasLyrics($0) }
             .sorted { qualityRank(of: $0) > qualityRank(of: $1) }
         let otherProviders = LyricsProvider.allCases.filter { !hasLyrics($0) }
+        let order = PickerKey(
+            found: foundProviders,
+            checked: results.count,
+            active: activeProvider,
+            loading: isLoading
+        )
 
         return NavigationView {
             List {
@@ -348,6 +371,7 @@ struct LyricsScreen: View {
                     }
                 }
             }
+            .motion(value: order)
             .screenCanvas()
             .navigationTitle("Источники текста")
             .navigationBarTitleDisplayMode(.inline)
@@ -366,6 +390,13 @@ struct LyricsScreen: View {
         .navigationViewStyle(.stack)
     }
 
+    private struct PickerKey: Equatable {
+        let found: [LyricsProvider]
+        let checked: Int
+        let active: LyricsProvider?
+        let loading: Bool
+    }
+
     private func providerRow(_ provider: LyricsProvider) -> some View {
         let available = hasLyrics(provider)
         let isActive = activeProvider == provider
@@ -380,17 +411,23 @@ struct LyricsScreen: View {
                     Text(provider.rawValue)
                         .font(.system(size: 16, weight: isActive ? .semibold : .regular))
                         .foregroundColor(available ? .primary : .secondary)
-                    Text(status(provider))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Crossfade(id: status(provider), alignment: .leading) {
+                        Text(status(provider))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
-                if results[provider] == nil && isLoading {
-                    ProgressView()
-                } else if isActive {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                ZStack {
+                    if results[provider] == nil && isLoading {
+                        ProgressView()
+                            .transition(.glyph)
+                    } else if isActive {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .transition(.glyph)
+                    }
                 }
             }
         }
@@ -402,7 +439,12 @@ struct LyricsScreen: View {
     private func loadLyrics(for track: Track, forceRefresh: Bool) async {
         let requestID = UUID()
         loadingID = requestID
-        loadedTrackID = track.id
+        if loadedTrackID != track.id {
+            // Otherwise the previous track's lyrics would be shown under the new title.
+            forgetResults()
+            loadedTrackID = track.id
+            checkedCache = false
+        }
         isLoading = false
         follow = true
         let offlineURL = player.offline.offlineLyricsURL(for: track.id)
@@ -419,15 +461,12 @@ struct LyricsScreen: View {
             automaticRank = cached.automaticRank
             searchedPrimary = cached.searchedPrimary && LyricsProvider.primary.allSatisfy { results[$0] != nil }
             searchedAll = cached.searchedAll && results.count == LyricsProvider.allCases.count
+            checkedCache = true
             if activeDocument != nil && !choosingProvider { return }
             if searchedAll { return }
         } else {
-            results = [:]
-            selected = nil
-            automaticProvider = nil
-            automaticRank = 0
-            searchedPrimary = false
-            searchedAll = false
+            forgetResults()
+            checkedCache = true
         }
 
         isLoading = true
@@ -465,6 +504,15 @@ struct LyricsScreen: View {
         }
         searchedAll = true
         persistCache()
+    }
+
+    private func forgetResults() {
+        results = [:]
+        selected = nil
+        automaticProvider = nil
+        automaticRank = 0
+        searchedPrimary = false
+        searchedAll = false
     }
 
     private func queryProviders(_ providers: [LyricsProvider], for track: Track) async {

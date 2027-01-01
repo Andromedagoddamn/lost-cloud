@@ -2,6 +2,12 @@
 
 Нативный клиент на SwiftUI, UIKit и AVFoundation. Он подключается к API существующего сервера LostCloud и не встраивает веб-интерфейс или Python-сервер. По умолчанию выбран `http://127.0.0.1:8765`; изменить адрес можно в настройках. Укажите в настройках адрес вашего сервера, доступный устройству. Приложение использует ранее сохранённый адрес, если оно установлено поверх предыдущей версии.
 
+## Версия 2.24 (41)
+
+При скачивании трека LostCloud сохраняет доступный текст песни для чтения без сети. Чтобы выбрать несколько треков подряд, проведите пальцем по галочкам. Выбор начинается сразу, а автопрокрутка останавливается при смене направления.
+
+Переходы в плеере, очереди, медиатеке, поиске, текстах песен, настройках звука и статистике стали плавнее. При перелистывании обложку можно снова подхватить пальцем. Новые анимации учитывают системную настройку «Уменьшение движения».
+
 ## Версия 2.23 (40)
 
 После паузы и возврата из фона кнопка воспроизведения заново активирует аудиосессию. При обрыве потока плеер сохраняет позицию и очередь. Если продолжить сразу не удалось, плеер один раз пересоздаёт источник. Пауза отменяет повторную попытку.
@@ -104,6 +110,7 @@ swiftc LostCloud/Lyrics/LyricsModel.swift Tests/LyricsTests.swift -o /tmp/lc-lyr
 swiftc LostCloud/Playback/PlaybackPlanner.swift Tests/PlaybackPlannerTests.swift -o /tmp/lc-planner && /tmp/lc-planner
 swiftc LostCloud/App/TabTransition.swift Tests/TabTransitionTests.swift -o /tmp/lc-tabs && /tmp/lc-tabs
 swiftc LostCloud/NowPlaying/PlayerMarqueeText.swift Tests/PlayerLayoutTests.swift -o /tmp/lc-player-layout && /tmp/lc-player-layout
+swiftc LostCloud/NowPlaying/PlayerTransitionDriver.swift Tests/PlayerTransitionDriverTests.swift -o /tmp/lc-transition && /tmp/lc-transition
 swiftc LostCloud/Playback/EqualizerSettings.swift Tests/EqualizerSettingsTests.swift -o /tmp/lc-settings && /tmp/lc-settings
 cc -std=c11 -O2 Tests/PlaybackLevelTests.c -lm -o /tmp/lc-level && /tmp/lc-level
 cc -std=c11 -O2 Tests/EqualizerTests.c -lm -o /tmp/lc-eq && /tmp/lc-eq

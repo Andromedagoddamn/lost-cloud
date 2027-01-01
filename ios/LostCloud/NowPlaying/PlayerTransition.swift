@@ -22,7 +22,9 @@ struct PlayerTransition: View {
 
     @StateObject private var haptics = PlayerTransitionHaptics()
     @StateObject private var transition = PlayerTransitionDriver()
+    @StateObject private var paging = PlayerPageDriver()
     @GestureState private var dragTouchActive = false
+    @GestureState private var pressed: PressTarget?
     @State private var dragStart: CGFloat?
     @State private var dragOriginProgress: CGFloat = 0
     @State private var dragWasRegrab = false
@@ -30,8 +32,13 @@ struct PlayerTransition: View {
     @State private var dragDismissedKeyboard = false
     @State private var artistTrack: Track?
     @State private var dragHapticsActive = false
-    @State private var miniOffset: CGFloat = 0
+    @State private var dragBaseOffset: CGFloat = 0
     @State private var pendingPage: PendingPage?
+    @State private var departure: Departure?
+    @State private var settledTrack: Track?
+    @State private var swipedToID: String?
+    @State private var steppingBack = false
+    @State private var entered = false
     @State private var furthestDrag: CGFloat = 0
     @State private var touchBeganAt = Date.distantPast
     @State private var lyricsPresentation: LyricsPresentation?
@@ -50,7 +57,16 @@ struct PlayerTransition: View {
         let from: String?
         let to: String
         let forward: Bool
+        let width: CGFloat
     }
+
+    /// The track on its way out after a button press or an automatic change.
+    private struct Departure {
+        let track: Track
+        let forward: Bool
+    }
+
+    private enum PressTarget { case cover, play }
 
     private enum LyricsPresentation: Int, Identifiable {
         case reader, sources
@@ -73,11 +89,32 @@ struct PlayerTransition: View {
         return "Воспроизвести"
     }
 
+    private var miniOffset: CGFloat { paging.offset }
+
+    /// Whatever should be visible next to the current track on the given side.
+    private func neighbor(forward: Bool) -> Track? {
+        if let departure { return departure.forward == forward ? nil : departure.track }
+        return player.swipeNeighbor(forward: forward)
+    }
+
     private func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
 
     var body: some View {
-        GeometryReader { geo in
-            if let track = player.current {
+        GeometryReader { surface(in: $0) }
+            .onAppear { withMotion { entered = true } }
+            .onChange(of: player.current == nil) { empty in
+                if empty {
+                    lastTargetExpanded = false
+                    transition.snap(to: 0)
+                    syncExpanded(false)
+                }
+            }
+            .allowsHitTesting(player.current != nil)
+    }
+
+    private func surface(in geo: GeometryProxy) -> some View {
+        ZStack {
+            if entered, let track = player.current {
                 let size = geo.size
                 let rootOrigin = geo.frame(in: .global).origin
                 let localMini = CGRect(
@@ -139,6 +176,11 @@ struct PlayerTransition: View {
                 let currentTextX = mix(miniTextX + miniTextWidth / 2, detailX, p)
                 let currentTitleY = mix(miniCenterY - 1, layout.titleY, p)
                 let showCurtainMask = p > 0.85 && abs(miniOffset) > 0.5
+                // Beside the artwork there is no room to travel, so captions shift a little and fade.
+                let captionTravel = layout.wide ? detailWidth * 0.35 : size.width
+                let pageFraction = min(1, max(-1, miniOffset / max(1, coverPageWidth)))
+                let captionOffset = mix(miniOffset, pageFraction * captionTravel, p)
+                let captionOpacity = layout.wide ? 1 - abs(pageFraction) * p : 1
 
                 let miniOpacity = max(0, min(1, 1 - p * 2.0))
                 let playOpacity = max(0, min(1, 1 - p * 2.2))
@@ -192,7 +234,7 @@ struct PlayerTransition: View {
                     }
 
                     if p < 0.25, abs(miniOffset) > 0.1,
-                       let neighbor = player.swipeNeighbor(forward: miniOffset < 0) {
+                       let neighbor = neighbor(forward: miniOffset < 0) {
                         let neighborURLs = ArtworkLoader.urls(for: neighbor, library: library, player: player)
                         MiniNeighborCard(
                             track: neighbor,
@@ -254,7 +296,7 @@ struct PlayerTransition: View {
                         if showCurtainMask {
                             ForEach(0..<2, id: \.self) { side in
                                 let forward = side == 1
-                                if let neighbor = player.swipeNeighbor(forward: forward) {
+                                if let neighbor = neighbor(forward: forward) {
                                     let neighborURLs = ArtworkLoader.urls(for: neighbor, library: library, player: player)
                                     NowPlayingCover(
                                         trackID: neighbor.id,
@@ -279,6 +321,7 @@ struct PlayerTransition: View {
                             .fill(Color.black)
                             .frame(width: artSize, height: artSize)
                             .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
+                            .modifier(PressFeedback(pressed: pressed == .cover, scale: 0.97, dim: 1))
                             .opacity(p)
                             .scaleEffect(artScale)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
@@ -296,6 +339,7 @@ struct PlayerTransition: View {
                             transitioning: transitioning,
                             reduceMotion: reduceMotion
                         )
+                        .modifier(PressFeedback(pressed: pressed == .cover, scale: 0.97, dim: 0.86))
                         .scaleEffect(artScale)
                         .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
                     }
@@ -316,7 +360,7 @@ struct PlayerTransition: View {
                             .frame(width: artSize, height: artSize)
                             .contentShape(Rectangle())
                             .gesture(
-                                dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
+                                dragGesture(height: size.height, coverPageWidth: coverPageWidth, press: .cover) { expanded in
                                     if expanded { handlePrimaryAction(for: track) }
                                     else { setExpanded(true, tapped: true) }
                                 },
@@ -333,11 +377,29 @@ struct PlayerTransition: View {
                             }
                             .accessibilityAction(named: Text("Предыдущий трек")) {
                                 AppHaptics.lightImpact()
-                                player.previous()
+                                stepBack()
                             }
                             .allowsHitTesting(expandedHit)
                             .accessibilityHidden(!expandedHit)
                             .position(x: mix(miniArtX, artX, p) + miniOffset, y: mix(miniCenterY, artY, p))
+                    }
+
+                    if showCurtainMask, let neighbor = neighbor(forward: miniOffset < 0) {
+                        NeighborCaption(
+                            track: neighbor,
+                            titleSize: expandedTitleSize,
+                            artistSize: expandedArtistSize,
+                            lineLimit: reduceMotion && !layout.wide ? 2 : 1
+                        )
+                        .frame(width: detailWidth)
+                        .opacity(curtainStrength * (layout.wide ? abs(pageFraction) : 1))
+                        .position(
+                            x: detailX + captionOffset + (miniOffset < 0 ? captionTravel : -captionTravel),
+                            y: layout.titleY
+                        )
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.identity)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -351,11 +413,7 @@ struct PlayerTransition: View {
                         )
                         .allowsHitTesting(false)
 
-                        Text(showMiniErrorSubtitle ? (player.errorMessage ?? "Ошибка воспроизведения") : track.artist)
-                            .font(.system(size: expandedArtistSize, weight: .medium))
-                            .foregroundColor(showMiniErrorSubtitle ? libraryAccent : .secondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        subtitle(for: track, size: expandedArtistSize, showsError: showMiniErrorSubtitle)
                             .contentShape(Rectangle())
                             .gesture(
                                 dragGesture(height: size.height, coverPageWidth: coverPageWidth) { expanded in
@@ -377,7 +435,8 @@ struct PlayerTransition: View {
                     .frame(width: currentTextWidth, alignment: .leading)
                     .allowsHitTesting(artistHit)
                     .accessibilityHidden(p < 0.5)
-                    .position(x: currentTextX + miniOffset * (1 - p), y: currentTitleY)
+                    .opacity(captionOpacity)
+                    .position(x: currentTextX + captionOffset, y: currentTitleY)
 
                     if keepMini {
                         PlayerControlGlyph(
@@ -387,11 +446,12 @@ struct PlayerTransition: View {
                             showSpinner: player.showsLoadingIndicator,
                             glyphSize: 22
                         )
+                        .modifier(PressFeedback(pressed: pressed == .play, scale: 0.85, dim: 0.55))
                         .frame(width: 60, height: 60)
                         .frame(width: miniPlayWidth, height: miniHeight, alignment: .trailing)
                         .contentShape(Rectangle())
                         .gesture(
-                            dragGesture(height: size.height) { _ in handlePrimaryAction(for: track) },
+                            dragGesture(height: size.height, press: .play) { _ in handlePrimaryAction(for: track) },
                             including: (playHit || transitioning) ? .all : .none
                         )
                         .accessibilityRepresentation {
@@ -422,6 +482,7 @@ struct PlayerTransition: View {
                                 )
                                 .frame(width: detailWidth)
                                 .position(x: detailX, y: layout.errorY)
+                                .transition(.opacity)
                             }
 
                             NowPlayingProgress(
@@ -430,7 +491,6 @@ struct PlayerTransition: View {
                                 clock: player.clock,
                                 isVisible: !transitioning && p > 0.99
                             )
-                            .id(track.id)
                             .frame(width: detailWidth)
                             .position(x: detailX, y: layout.progressY)
 
@@ -440,7 +500,7 @@ struct PlayerTransition: View {
                                 compact: layout.compactTransport,
                                 reduceMotion: reduceMotion,
                                 primaryLabel: primaryControlLabel,
-                                onPrevious: { player.previous() },
+                                onPrevious: { stepBack() },
                                 onPrimary: { handlePrimaryAction(for: track) },
                                 onNext: { player.next() }
                             )
@@ -468,6 +528,7 @@ struct PlayerTransition: View {
                     }
                 }
                 .frame(width: size.width, height: size.height)
+                .motion(value: isPhaseFailed)
                 .fullScreenCover(item: $lyricsPresentation) { presentation in
                     LyricsScreen(library: library, player: player, oled: scheme == .dark, choosingProvider: presentation == .sources)
                 }
@@ -505,22 +566,34 @@ struct PlayerTransition: View {
                     paletteEntry = (expectedKey, extracted)
                 }
                 .onChange(of: player.current?.id) { id in
+                    let previous = settledTrack
+                    let swiped = swipedToID == id
+                    let backward = steppingBack
+                    settledTrack = player.current
+                    swipedToID = nil
+                    steppingBack = false
                     if let page = pendingPage, page.from != id { finishPage(page) }
                     if id == nil {
                         lastTargetExpanded = false
                         transition.snap(to: 0)
                         syncExpanded(false)
+                    } else if !swiped, let previous {
+                        depart(previous, backward: backward, width: p >= 0.5 ? coverPageWidth : size.width)
                     }
                 }
                 .onChange(of: scenePhase) { newPhase in
-                    guard newPhase == .background, transition.isTransitioning else { return }
+                    guard newPhase == .background else { return }
+                    // The display link sleeps in the background, so nothing may wait for its last frame.
+                    if let page = pendingPage { finishPage(page) }
+                    if dragStart == nil { resetPaging() }
+                    guard transition.isTransitioning else { return }
                     let targetExpanded = lastTargetExpanded
                     dragStart = nil
                     dragWasRegrab = false
                     dragDismissedKeyboard = false
                     if dragHapticsActive { haptics.endDrag() }
                     dragHapticsActive = false
-                    miniOffset = 0
+                    resetPaging()
                     transition.snap(to: targetExpanded ? 1 : 0)
                     syncExpanded(targetExpanded)
                 }
@@ -536,13 +609,7 @@ struct PlayerTransition: View {
                         if dragHapticsActive { haptics.endDrag() }
                         dragHapticsActive = false
                         lastTargetExpanded = targetExpanded
-                        if abs(miniOffset) > 0.1 {
-                            withAnimation(reduceMotion ? .easeInOut(duration: 0.12) : .easeOut(duration: 0.22)) {
-                                miniOffset = 0
-                            }
-                        } else {
-                            miniOffset = 0
-                        }
+                        settleMiniOffsetToZero()
                         transition.settle(
                             to: target,
                             time: Date().timeIntervalSinceReferenceDate,
@@ -557,33 +624,46 @@ struct PlayerTransition: View {
                     dragStart = nil
                     dragWasRegrab = false
                     dragDismissedKeyboard = false
-                    miniOffset = 0
+                    resetPaging()
                     transition.snap(to: targetExpanded ? 1 : 0)
                     syncExpanded(targetExpanded)
                     haptics.endDrag()
                     shareTask?.cancel()
                     shareTask = nil
                 }
+                .onAppear { settledTrack = player.current }
+                .transition(.rise(90))
             }
         }
-        .onChange(of: player.current == nil) { empty in
-            if empty {
-                lastTargetExpanded = false
-                transition.snap(to: 0)
-                syncExpanded(false)
-            }
+        .motion(value: player.current != nil)
+    }
+
+    private func subtitle(for track: Track, size: CGFloat, showsError: Bool) -> some View {
+        Crossfade(id: showsError, alignment: .leading) {
+            Text(showsError ? (player.errorMessage ?? "Ошибка воспроизведения") : track.artist)
+                .font(.system(size: size, weight: .medium))
+                .foregroundColor(showsError ? libraryAccent : .secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .allowsHitTesting(player.current != nil)
     }
 
     // MARK: - Gestures & Paging
 
-    private func dragGesture(height: CGFloat, coverPageWidth: CGFloat? = nil, tap: ((Bool) -> Void)? = nil) -> some Gesture {
+    private func dragGesture(
+        height: CGFloat,
+        coverPageWidth: CGFloat? = nil,
+        press: PressTarget? = nil,
+        tap: ((Bool) -> Void)? = nil
+    ) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("playerRoot"))
             .updating($dragTouchActive) { _, active, _ in active = true }
+            .updating($pressed) { value, target, _ in
+                target = hypot(value.translation.width, value.translation.height) < 8 ? press : nil
+            }
             .onChanged { value in
                 if dragStart == nil {
-                    if let page = pendingPage { finishPage(page) }
+                    dragBaseOffset = catchPage()
                     let currentProgress = transition.progress
                     dragWasRegrab = transition.phase == .settling
                     dragOriginProgress = currentProgress
@@ -603,12 +683,11 @@ struct PlayerTransition: View {
                     regrab: dragWasRegrab
                 )
                 let motion = metrics.motion(for: value.translation)
-                if !dragWasRegrab {
-                    let limit = metrics.pageWidth * (player.swipeNeighbor(forward: motion.width < 0) == nil ? 0.12 : 1)
-                    miniOffset = min(limit, max(-limit, motion.width))
-                } else {
-                    miniOffset = 0
-                }
+                // Starts from wherever the touch caught the page, zero when it was at rest.
+                let travel = dragBaseOffset + (dragWasRegrab ? 0 : motion.width)
+                let reach = metrics.pageWidth * (player.swipeNeighbor(forward: travel < 0) == nil ? 0.12 : 1)
+                let limit = max(reach, abs(dragBaseOffset))
+                paging.set(min(limit, max(-limit, travel)))
                 let nextProgress = min(1, max(0, dragOriginProgress - motion.height / metrics.verticalDistance))
                 transition.updateDrag(progress: nextProgress, time: value.time.timeIntervalSinceReferenceDate)
                 if start == 0, nextProgress > 0.08, !dragDismissedKeyboard {
@@ -710,13 +789,54 @@ struct PlayerTransition: View {
     }
 
     private func settleMiniOffsetToZero() {
-        if abs(miniOffset) > 0.1 {
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.12) : .easeOut(duration: 0.22)) {
-                miniOffset = 0
-            }
-        } else {
-            miniOffset = 0
+        dragBaseOffset = 0
+        paging.glide(to: 0, duration: reduceMotion ? 0.12 : 0.28)
+    }
+
+    private func resetPaging() {
+        dragBaseOffset = 0
+        departure = nil
+        paging.set(0)
+    }
+
+    /// Stops a page under the finger. A page already on its way to the next track counts as
+    /// turned, so the offset is returned relative to that track and nothing moves on screen.
+    private func catchPage() -> CGFloat {
+        var offset = paging.offset
+        if let page = pendingPage {
+            finishPage(page)
+            offset = player.current?.id == page.to ? offset + (page.forward ? page.width : -page.width) : 0
         }
+        departure = nil
+        paging.set(offset)
+        return paging.offset
+    }
+
+    /// Slides the previous track out and the current one in after a change no finger made.
+    private func depart(_ previous: Track, backward: Bool, width: CGFloat) {
+        guard !reduceMotion, scenePhase == .active, dragStart == nil, !transition.isTransitioning else {
+            departure = nil
+            if dragStart == nil { paging.set(0) }
+            return
+        }
+        let wentBack = backward || (
+            player.swipeNeighbor(forward: true)?.id == previous.id
+                && player.swipeNeighbor(forward: false)?.id != previous.id
+        )
+        departure = Departure(track: previous, forward: !wentBack)
+        // Continue from the current offset when tracks are skipped faster than they slide,
+        // but keep the next one close enough to never leave the screen empty.
+        let carried = min(width * 0.5, max(-width * 0.5, paging.offset))
+        paging.set(carried + (wentBack ? -width : width))
+        paging.glide(to: 0, duration: 0.36) { departure = nil }
+    }
+
+    private func stepBack() {
+        let before = player.current?.id
+        steppingBack = true
+        player.previous()
+        // Late in a track the button only rewinds it.
+        if player.current?.id == before { steppingBack = false }
     }
 
     private func dragMetrics(height: CGFloat, start: CGFloat, coverPageWidth: CGFloat?, regrab: Bool) -> PlayerDragMetrics {
@@ -736,9 +856,9 @@ struct PlayerTransition: View {
         releaseTime: TimeInterval,
         expectedID: String
     ) {
-        let page = PendingPage(from: player.current?.id, to: expectedID, forward: forward)
+        let page = PendingPage(from: player.current?.id, to: expectedID, forward: forward, width: width)
         pendingPage = page
-        let duration = reduceMotion ? 0.12 : 0.22
+        let duration = reduceMotion ? 0.12 : 0.28
         // Settle any diagonal vertical drift smoothly instead of snapping cover scale by ~46 pt.
         transition.settle(
             to: expanded ? 1 : 0,
@@ -748,10 +868,8 @@ struct PlayerTransition: View {
         ) { finalExpanded in
             syncExpanded(finalExpanded)
         }
-        withAnimation(.easeOut(duration: duration)) {
-            miniOffset = forward ? -width : width
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { finishPage(page) }
+        dragBaseOffset = 0
+        paging.glide(to: forward ? -width : width, duration: duration) { finishPage(page) }
     }
 
     private func finishPage(_ page: PendingPage) {
@@ -761,9 +879,11 @@ struct PlayerTransition: View {
         withTransaction(transaction) {
             pendingPage = nil
             if player.current?.id == page.from && player.swipeNeighbor(forward: page.forward)?.id == page.to {
+                swipedToID = page.to
                 player.swipeToNeighbor(forward: page.forward)
+                if player.current?.id != page.to { swipedToID = nil }
             }
-            miniOffset = 0
+            paging.set(0)
         }
     }
 

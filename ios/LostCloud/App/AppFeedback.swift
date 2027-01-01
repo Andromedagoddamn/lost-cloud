@@ -73,47 +73,74 @@ struct FeedbackOverlay: View {
     let anchor: CGRect
     var expanded: Bool = false
 
+    /// A value snapshot, so a banner that is leaving keeps its text after the store has cleared it.
+    private var message: FeedbackBanner.Message? {
+        if !feedback.removing.isEmpty {
+            return .init(text: "Удаление с устройства · \(feedback.removing.count)", action: "Отменить", noticeID: nil)
+        }
+        return feedback.notice.map { .init(text: $0.text, action: $0.action, noticeID: $0.id) }
+    }
+
     var body: some View {
-        if feedback.notice != nil || !feedback.removing.isEmpty {
-            GeometryReader { proxy in
-                let bottom: CGFloat = expanded
-                    ? 12
-                    : (anchor.isEmpty ? 60 : max(0, proxy.frame(in: .global).maxY - anchor.minY))
-                FeedbackBanner(feedback: feedback)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, bottom + 6)
+        let message = message
+        GeometryReader { proxy in
+            let bottom: CGFloat = expanded
+                ? 12
+                : (anchor.isEmpty ? 60 : max(0, proxy.frame(in: .global).maxY - anchor.minY))
+            ZStack(alignment: .bottom) {
+                if let message {
+                    FeedbackBanner(message: message, perform: perform)
+                        .transition(.rise(28))
+                }
             }
-            .allowsHitTesting(!feedback.removing.isEmpty || feedback.notice?.action != nil)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .motion(value: message)
+            .padding(.bottom, bottom + 6)
+        }
+        .allowsHitTesting(message?.action != nil)
+    }
+
+    private func perform(_ message: FeedbackBanner.Message) {
+        guard message == self.message else { return }
+        if message.noticeID == nil {
+            feedback.undoRemoval()
+            AppHaptics.selection()
+        } else {
+            let notice = feedback.notice
+            feedback.dismiss()
+            notice?.perform?()
         }
     }
 }
 
 private struct FeedbackBanner: View {
-    @ObservedObject var feedback: AppFeedback
-
-    var body: some View {
-        if !feedback.removing.isEmpty {
-            banner("Удаление с устройства · \(feedback.removing.count)", action: "Отменить") {
-                feedback.undoRemoval()
-                AppHaptics.selection()
-            }
-        } else if let notice = feedback.notice {
-            banner(notice.text, action: notice.action) {
-                feedback.dismiss()
-                notice.perform?()
-            }
-        }
+    struct Message: Equatable {
+        let text: String
+        let action: String?
+        let noticeID: UUID?
     }
 
-    private func banner(_ text: String, action: String?, perform: @escaping () -> Void) -> some View {
+    let message: Message
+    let perform: (Message) -> Void
+
+    var body: some View {
         HStack(spacing: 10) {
-            Text(text).font(.subheadline).allowsHitTesting(false)
-            if let action {
-                Button(action, action: perform).font(.subheadline.bold()).frame(minHeight: 44)
+            ZStack {
+                Text(message.text)
+                    .font(.subheadline)
+                    .id(message.text)
+                    .transition(.opacity)
+            }
+            .allowsHitTesting(false)
+            if let action = message.action {
+                Button(action) { perform(message) }
+                    .font(.subheadline.bold())
+                    .frame(minHeight: 44)
+                    .transition(.opacity)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, action == nil ? 12 : 2)
+        .padding(.vertical, message.action == nil ? 12 : 2)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(.regularMaterial)

@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// Rows beyond the first five come in one after another when a top is expanded.
+private func topRowTransition(_ index: Int, reduceMotion: Bool) -> AnyTransition {
+    guard !reduceMotion else { return .identity }
+    let order = Double(min(max(0, index - 5), 12))
+    return .asymmetric(
+        insertion: .rise(10).animation(AppMotion.standard.delay(order * 0.025)),
+        removal: .opacity.animation(AppMotion.press)
+    )
+}
+
 // MARK: - Top Tracks Section
 
 @MainActor
@@ -14,6 +24,7 @@ struct StatisticsTopTracksSection: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sizeCategory) private var sizeCategory
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var palette: StatisticsPalette { StatisticsPalette(scheme: scheme) }
 
@@ -47,7 +58,7 @@ struct StatisticsTopTracksSection: View {
             }
 
             VStack(spacing: 2) {
-                ForEach(selection.rows) { row in
+                ForEach(Array(selection.rows.enumerated()), id: \.element.id) { index, row in
                     StatisticsTopTrackRow(
                         row: row,
                         queue: queue,
@@ -55,6 +66,7 @@ struct StatisticsTopTracksSection: View {
                         player: player,
                         rowState: rowState
                     )
+                    .transition(topRowTransition(index, reduceMotion: reduceMotion))
                 }
             }
 
@@ -68,9 +80,11 @@ struct StatisticsTopTracksSection: View {
     private func headerLabels(selection: ResolvedTopTracksSelection) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Топ \(selection.totalCount)")
+                .rollingNumber()
                 .font(.headline)
                 .foregroundColor(palette.primaryText)
             Text(selection.availabilityLabel(isOnline: isOnline))
+                .rollingNumber()
                 .font(.caption)
                 .foregroundColor(selection.availableCount == 0 ? .red : palette.secondaryText)
                 .monospacedDigit()
@@ -112,10 +126,11 @@ struct StatisticsTopTracksSection: View {
     }
 
     private var showAllButton: some View {
-        Button {
-            showAll.toggle()
+        let title = showAll ? "Свернуть до 5" : "Показать все (\(items.count))"
+        return Button {
+            withMotion { showAll.toggle() }
         } label: {
-            Text(showAll ? "Свернуть до 5" : "Показать все (\(items.count))")
+            Crossfade(id: title, alignment: .leading) { Text(title) }
                 .font(.subheadline.weight(.medium))
                 .foregroundColor(libraryAccent)
                 .padding(.vertical, 4)
@@ -135,6 +150,20 @@ private struct StatisticsTopTrackRow: View {
 
     private var palette: StatisticsPalette { StatisticsPalette(scheme: scheme) }
 
+    private enum Status: Equatable { case blocked, loading, failed, playing, paused, idle }
+
+    private func status(isCurrent: Bool, phase: PlaybackPhase) -> Status {
+        if !row.isPlayable { return .blocked }
+        guard isCurrent else { return .idle }
+        switch phase {
+        case .loading: return rowState.showsLoadingIndicator ? .loading : .idle
+        case .failed: return .failed
+        case .playing: return .playing
+        case .paused: return .paused
+        default: return .idle
+        }
+    }
+
     var body: some View {
         let track = row.track
         let isCurrent = track.map {
@@ -142,26 +171,21 @@ private struct StatisticsTopTrackRow: View {
         } ?? false
         let phase = isCurrent ? rowState.phase : .idle
         let isPlaying = isCurrent && (phase == .playing || rowState.isPlaying)
+        let status = status(isCurrent: isCurrent, phase: phase)
 
         Button {
             guard let track, row.isPlayable else { return }
             player.activate(track, within: queue, using: store)
         } label: {
             HStack(spacing: 12) {
-                Group {
-                    if !row.isPlayable {
-                        Image(systemName: "slash.circle")
-                    } else if isCurrent && phase == .loading && rowState.showsLoadingIndicator {
-                        ProgressView()
-                            .scaleEffect(0.75)
-                    } else if isCurrent && phase == .failed {
-                        Image(systemName: "arrow.clockwise")
-                    } else if isCurrent && phase == .playing {
-                        Image(systemName: "waveform")
-                    } else if isCurrent && phase == .paused {
-                        Image(systemName: "pause")
-                    } else {
-                        Image(systemName: "play")
+                ZStack {
+                    switch status {
+                    case .blocked: Image(systemName: "slash.circle").transition(.glyph)
+                    case .loading: ProgressView().scaleEffect(0.75).transition(.glyph)
+                    case .failed: Image(systemName: "arrow.clockwise").transition(.glyph)
+                    case .playing: Image(systemName: "waveform").transition(.glyph)
+                    case .paused: Image(systemName: "pause").transition(.glyph)
+                    case .idle: Image(systemName: "play").transition(.glyph)
                     }
                 }
                 .font(.system(size: 14, weight: .medium))
@@ -198,6 +222,7 @@ private struct StatisticsTopTrackRow: View {
                 Spacer(minLength: 8)
 
                 Text(StatisticsFormatting.compactDuration(row.item.seconds))
+                    .rollingNumber()
                     .font(.caption.monospacedDigit())
                     .foregroundColor(palette.secondaryText)
                     .lineLimit(1)
@@ -209,6 +234,8 @@ private struct StatisticsTopTrackRow: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(isCurrent ? Color.primary.opacity(palette.dark ? 0.08 : 0.05) : .clear)
             )
+            .motion(value: isCurrent)
+            .motion(value: status)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -243,6 +270,7 @@ struct StatisticsTopArtistsSection: View {
     let onOpenArtist: (Track) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var palette: StatisticsPalette { StatisticsPalette(scheme: scheme) }
 
@@ -258,10 +286,11 @@ struct StatisticsTopArtistsSection: View {
                     .foregroundColor(palette.primaryText)
                 Spacer()
                 if artists.count > 5 {
+                    let title = showAll ? "Свернуть" : "Все (\(artists.count))"
                     Button {
-                        showAll.toggle()
+                        withMotion { showAll.toggle() }
                     } label: {
-                        Text(showAll ? "Свернуть" : "Все (\(artists.count))")
+                        Crossfade(id: title, alignment: .trailing) { Text(title) }
                             .font(.subheadline.weight(.medium))
                             .foregroundColor(libraryAccent)
                     }
@@ -273,6 +302,7 @@ struct StatisticsTopArtistsSection: View {
                 ForEach(Array(visibleArtists.enumerated()), id: \.element.id) { index, item in
                     let sampleTrack = item.sampleTrackID.flatMap { store.track(withID: $0) }
                     artistRow(rank: index + 1, item: item, sampleTrack: sampleTrack)
+                        .transition(topRowTransition(index, reduceMotion: reduceMotion))
                 }
             }
 
@@ -299,6 +329,7 @@ struct StatisticsTopArtistsSection: View {
     private func artistRow(rank: Int, item: ListeningArtistItem, sampleTrack: Track?) -> some View {
         let content = HStack(spacing: 12) {
             Text("\(rank)")
+                .rollingNumber()
                 .font(.caption.weight(.bold))
                 .monospacedDigit()
                 .foregroundColor(rank == 1 ? libraryAccent : palette.secondaryText)
@@ -310,11 +341,13 @@ struct StatisticsTopArtistsSection: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Text(StatisticsFormatting.tracksCount(item.trackCount))
+                    .rollingNumber()
                     .font(.caption)
                     .foregroundColor(palette.secondaryText)
             }
             Spacer(minLength: 8)
             Text(StatisticsFormatting.compactDuration(item.seconds))
+                .rollingNumber()
                 .font(.caption.monospacedDigit())
                 .foregroundColor(palette.secondaryText)
             if sampleTrack != nil {
@@ -376,11 +409,13 @@ struct StatisticsHourlySection: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(StatisticsFormatting.hourRange(inspected.hour))
+                        .rollingNumber()
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundColor(palette.primaryText)
                     Spacer(minLength: 8)
                     Text("\(StatisticsFormatting.compactDuration(inspected.seconds)) · \(StatisticsFormatting.intervalsCount(inspected.count))")
+                        .rollingNumber()
                         .font(.caption.monospacedDigit())
                         .foregroundColor(palette.secondaryText)
                 }
@@ -455,6 +490,7 @@ struct StatisticsHourlySection: View {
                     .foregroundColor(palette.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .motion(AppMotion.fade, value: inspected.hour)
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

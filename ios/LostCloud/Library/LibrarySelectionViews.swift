@@ -25,10 +25,14 @@ struct SelectionShareMenu: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: "xmark.circle")
-                        Text(progress).font(.caption2.monospacedDigit())
+                        Text(progress)
+                            .font(.caption2.monospacedDigit())
+                            .rollingNumber()
+                            .motion(value: progress)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .transition(.glyph)
                 .accessibilityLabel("Отменить подготовку файлов")
                 .accessibilityValue(progress)
             } else {
@@ -48,8 +52,10 @@ struct SelectionShareMenu: View {
                 }
                 .disabled(tracks.isEmpty)
                 .accessibilityLabel("Поделиться выбранными треками")
+                .transition(.glyph)
             }
         }
+        .motion(value: preparation != nil)
         .sheet(item: $payload, onDismiss: clearTemporaryFiles) { value in
             ShareSheet(items: value.items)
         }
@@ -145,6 +151,7 @@ struct LibrarySelectionActionBar: View {
                 Text("Удаление из архива недоступно во время синхронизации")
                     .font(.caption2)
                     .foregroundColor(.secondary)
+                    .transition(.opacity)
             }
             HStack(spacing: 8) {
                 Button {
@@ -201,6 +208,7 @@ struct LibrarySelectionActionBar: View {
         .padding(.vertical, 8)
         .background(.regularMaterial)
         .overlay(Divider(), alignment: .top)
+        .motion(value: isSyncRunning)
     }
 }
 
@@ -215,6 +223,8 @@ struct LibraryToolbarModifier<LeadingMenu: View, TrailingMenu: View>: ViewModifi
     let onExitSelection: () -> Void
     @ViewBuilder let leadingMenu: () -> LeadingMenu
     @ViewBuilder let trailingMenu: () -> TrailingMenu
+    /// Follows `isSyncRunning` inside an animated transaction, which a toolbar item cannot ask for itself.
+    @State private var showsSync = false
 
     private var animation: Animation? { reduceMotion ? nil : SelectionMotion.animation }
 
@@ -222,6 +232,7 @@ struct LibraryToolbarModifier<LeadingMenu: View, TrailingMenu: View>: ViewModifi
         Text(isSelecting ? "Выбрано: \(selectedCount)" : "Медиатека")
             .font(.headline)
             .monospacedDigit()
+            .rollingNumber()
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .accessibilityAddTraits(.isHeader)
@@ -232,8 +243,12 @@ struct LibraryToolbarModifier<LeadingMenu: View, TrailingMenu: View>: ViewModifi
     private var leading: some View {
         Group {
             if isSelecting {
-                Button(isAllSelected ? "Снять всё" : "Выбрать всё", action: onToggleSelectAll)
-                    .disabled(isDisplayedEmpty)
+                Button(action: onToggleSelectAll) {
+                    Crossfade(id: isAllSelected, alignment: .leading) {
+                        Text(isAllSelected ? "Снять всё" : "Выбрать всё")
+                    }
+                }
+                .disabled(isDisplayedEmpty)
             } else {
                 leadingMenu()
             }
@@ -257,14 +272,20 @@ struct LibraryToolbarModifier<LeadingMenu: View, TrailingMenu: View>: ViewModifi
     func body(content: Content) -> some View {
         let titled = content.toolbar {
             ToolbarItem(placement: .principal) {
-                ZStack { title }.animation(animation, value: isSelecting)
+                ZStack { title }
+                    .animation(animation, value: isSelecting)
+                    .animation(animation, value: selectedCount)
             }
+        }
+        .onAppear { showsSync = isSyncRunning }
+        .onChange(of: isSyncRunning) { running in
+            withMotion(AppMotion.fade) { showsSync = running }
         }
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             titled.toolbar {
                 ToolbarItem(placement: .navigationBarLeading) { leading }
-                if !isSelecting && isSyncRunning {
+                if !isSelecting && showsSync {
                     ToolbarItem(placement: .navigationBarLeading) { LibrarySyncIndicator() }
                         .sharedBackgroundVisibility(.hidden)
                 }
@@ -283,7 +304,9 @@ struct LibraryToolbarModifier<LeadingMenu: View, TrailingMenu: View>: ViewModifi
             ToolbarItem(placement: .navigationBarLeading) {
                 HStack(spacing: 4) {
                     leading
-                    if !isSelecting && isSyncRunning { LibrarySyncIndicator() }
+                    if !isSelecting && showsSync {
+                        LibrarySyncIndicator().transition(.opacity)
+                    }
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) { trailing }

@@ -95,6 +95,159 @@ private struct PlayPauseShape: Shape {
     }
 }
 
+// MARK: - Shared Motion
+
+enum AppMotion {
+    static let standard = Animation.timingCurve(0.22, 0.78, 0.28, 1, duration: 0.28)
+    static let fade = Animation.easeInOut(duration: 0.22)
+    static let press = Animation.easeOut(duration: 0.14)
+}
+
+extension AnyTransition {
+    /// Small symbols and indicators that replace each other in place.
+    static let glyph = AnyTransition.scale(scale: 0.6).combined(with: .opacity)
+
+    static func rise(_ distance: CGFloat = 14) -> AnyTransition {
+        .offset(y: distance).combined(with: .opacity)
+    }
+}
+
+/// Explicit counterpart of `motion(_:value:)` for changes made in actions and tasks.
+@MainActor
+func withMotion(_ animation: Animation = AppMotion.standard, _ changes: () -> Void) {
+    withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : animation, changes)
+}
+
+private struct MotionModifier<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let animation: Animation
+    let value: Value
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+private struct NumericTransition: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 16.0, *), !reduceMotion {
+            content.contentTransition(.numericText())
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// Animates changes caused by `value` only, and never under Reduce Motion.
+    func motion<Value: Equatable>(_ animation: Animation = AppMotion.standard, value: Value) -> some View {
+        modifier(MotionModifier(animation: animation, value: value))
+    }
+
+    /// Rolls digits when the surrounding transaction is animated.
+    func rollingNumber() -> some View { modifier(NumericTransition()) }
+}
+
+/// Lets shapes and drawings morph from one set of numbers to another.
+/// When the sets differ in length, the shorter one is stretched to the longer one.
+struct AnimatableVector: VectorArithmetic {
+    var values: [Double]
+
+    static var zero: AnimatableVector { AnimatableVector(values: []) }
+
+    static func + (left: AnimatableVector, right: AnimatableVector) -> AnimatableVector {
+        combine(left, right, +)
+    }
+
+    static func - (left: AnimatableVector, right: AnimatableVector) -> AnimatableVector {
+        combine(left, right, -)
+    }
+
+    var magnitudeSquared: Double { values.reduce(0) { $0 + $1 * $1 } }
+
+    mutating func scale(by factor: Double) {
+        for index in values.indices { values[index] *= factor }
+    }
+
+    private static func combine(
+        _ left: AnimatableVector,
+        _ right: AnimatableVector,
+        _ operation: (Double, Double) -> Double
+    ) -> AnimatableVector {
+        let count = max(left.values.count, right.values.count)
+        return AnimatableVector(
+            values: zip(left.stretched(to: count), right.stretched(to: count)).map { operation($0, $1) }
+        )
+    }
+
+    private func stretched(to count: Int) -> [Double] {
+        guard values.count != count else { return values }
+        guard values.count > 1 else { return Array(repeating: values.first ?? 0, count: count) }
+        let step = Double(values.count - 1) / Double(count - 1)
+        return (0..<count).map { index in
+            let position = Double(index) * step
+            let lower = min(Int(position), values.count - 2)
+            return values[lower] + (values[lower + 1] - values[lower]) * (position - Double(lower))
+        }
+    }
+}
+
+/// Crossfades whole versions of its content. Use where the text itself changes,
+/// because a plain `Text` swap has no transition of its own before iOS 16.
+struct Crossfade<ID: Hashable, Content: View>: View {
+    let id: ID
+    var alignment: Alignment = .center
+    var animation: Animation = AppMotion.standard
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ZStack(alignment: alignment) {
+            content()
+                .id(id)
+                .transition(.opacity)
+        }
+        .motion(animation, value: id)
+    }
+}
+
+/// Fades rows in after a reshuffle too large to follow row by row.
+/// Keep it in `@State` so that only the rows observe it, never the list around them.
+@MainActor
+final class RowsReveal: ObservableObject {
+    @Published private(set) var opacity = 1.0
+
+    func play() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        opacity = 0
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.25)) { self.opacity = 1 }
+        }
+    }
+}
+
+struct RowsRevealEffect: ViewModifier {
+    @ObservedObject var reveal: RowsReveal
+
+    func body(content: Content) -> some View { content.opacity(reveal.opacity) }
+}
+
+/// Dims and slightly shrinks a control while the finger is on it.
+struct PressFeedback: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let pressed: Bool
+    var scale: CGFloat = 0.94
+    var dim: Double = 0.7
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion ? scale : 1)
+            .opacity(pressed ? dim : 1)
+            .animation(AppMotion.press, value: pressed)
+    }
+}
+
 // MARK: - Inline Error Row & Delayed Spinner
 
 struct InlineErrorRow: View {
@@ -127,18 +280,20 @@ struct DelayedLoadingSpinner: View {
     @State private var showSpinner = false
 
     var body: some View {
-        Group {
+        ZStack(alignment: .trailing) {
             if showSpinner {
                 ProgressView()
+                    .transition(.glyph)
             } else if let fallbackDuration, fallbackDuration > 0 {
                 Text(timeString(fallbackDuration))
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.secondary)
+                    .transition(.opacity)
             }
         }
         .task {
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
-            showSpinner = true
+            withMotion { showSpinner = true }
         }
     }
 }
@@ -205,11 +360,13 @@ struct TrackRowCell: View, Equatable {
                             .font(.caption2)
                             .foregroundColor(libraryAccent)
                             .accessibilityHidden(true)
+                            .transition(.glyph)
                     }
                     if isOffline {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.caption2)
                             .accessibilityHidden(true)
+                            .transition(.glyph)
                     }
                 }
                 .font(.subheadline)
@@ -220,6 +377,7 @@ struct TrackRowCell: View, Equatable {
                         .font(.caption)
                         .foregroundColor(.red)
                         .lineLimit(2)
+                        .transition(.opacity)
                 }
             }
             Spacer(minLength: 4)
@@ -227,15 +385,31 @@ struct TrackRowCell: View, Equatable {
                 if isDownloading {
                     ProgressView()
                         .accessibilityHidden(true)
+                        .transition(.glyph)
                 }
-                trailingStatus
+                ZStack(alignment: .trailing) { trailingStatus }
             }
         }
+        .motion(value: StatusKey(
+            isCurrent: isCurrent,
+            phase: phase,
+            isOffline: isOffline,
+            isDownloading: isDownloading,
+            isPinned: isPinned
+        ))
         .padding(.vertical, 5)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(accessibilityStatus)
         .accessibilityAddTraits(isSelecting && isSelected ? .isSelected : [])
+    }
+
+    private struct StatusKey: Equatable {
+        let isCurrent: Bool
+        let phase: PlaybackPhase
+        let isOffline: Bool
+        let isDownloading: Bool
+        let isPinned: Bool
     }
 
     @ViewBuilder
@@ -244,15 +418,18 @@ struct TrackRowCell: View, Equatable {
             switch phase {
             case .loading:
                 DelayedLoadingSpinner(fallbackDuration: duration)
+                    .transition(.opacity)
             case .playing:
                 Image(systemName: "waveform")
                     .foregroundColor(libraryAccent)
                     .accessibilityHidden(true)
+                    .transition(.glyph)
             case .paused:
                 Image(systemName: "pause.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(libraryAccent)
                     .accessibilityHidden(true)
+                    .transition(.glyph)
             case .failed:
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.clockwise")
@@ -261,6 +438,7 @@ struct TrackRowCell: View, Equatable {
                 .font(.caption.weight(.semibold))
                 .foregroundColor(libraryAccent)
                 .accessibilityHidden(true)
+                .transition(.glyph)
             case .idle:
                 if !isDownloading { durationText }
             }
@@ -275,6 +453,7 @@ struct TrackRowCell: View, Equatable {
             Text(timeString(duration))
                 .font(.caption.monospacedDigit())
                 .foregroundColor(.secondary)
+                .transition(.opacity)
         }
     }
 

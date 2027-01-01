@@ -79,8 +79,10 @@ struct LyricsScrubber: View {
 
                     Button(action: onTapSource) {
                         HStack(spacing: 4) {
-                            Text(sourceLabel)
-                                .lineLimit(1)
+                            Crossfade(id: sourceLabel) {
+                                Text(sourceLabel)
+                                    .lineLimit(1)
+                            }
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 8.5, weight: .semibold))
                         }
@@ -89,6 +91,7 @@ struct LyricsScrubber: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 3)
                         .background(Color.white.opacity(0.08), in: Capsule())
+                        .motion(value: sourceLabel)
                     }
                     .buttonStyle(LyricPressScaleStyle())
                     .accessibilityLabel("Источник текста: \(sourceLabel)")

@@ -13,7 +13,7 @@ struct ArchiveActionButton: View {
 
     var body: some View {
         let state = archiveStore.states[track.id] ?? library.archiveState(track)
-        Group {
+        ZStack {
             switch state {
             case .idle:
                 Button { triggerSave() } label: {
@@ -25,11 +25,13 @@ struct ArchiveActionButton: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Добавить в архив")
+                .transition(.glyph)
             case .saving:
                 ProgressView()
                     .frame(width: 44, height: 44)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Сохраняем")
+                    .transition(.glyph)
             case .saved:
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 21, weight: .medium))
@@ -37,6 +39,7 @@ struct ArchiveActionButton: View {
                     .frame(width: 44, height: 44)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("В архиве")
+                    .transition(.glyph)
             case .failed:
                 Button { triggerSave() } label: {
                     Image(systemName: "exclamationmark.circle.fill")
@@ -48,8 +51,10 @@ struct ArchiveActionButton: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Повторить")
                 .accessibilityHint("Повторить добавление в архив")
+                .transition(.glyph)
             }
         }
+        .motion(.spring(response: 0.34, dampingFraction: 0.62), value: state)
     }
 
     private func triggerSave() {
@@ -139,6 +144,22 @@ struct DiscoveryTrackRow: View {
                 .tint(libraryAccent)
             }
         }
+    }
+}
+
+extension TrackPages {
+    /// Everything that adds, removes or replaces rows in `PaginatedTracksSection`.
+    /// The list around the section animates on it, since a section cannot do that itself.
+    struct MotionKey: Equatable {
+        let first: String?
+        let count: Int
+        let busy: Bool
+        let error: String?
+        let hasMore: Bool
+    }
+
+    var motionKey: MotionKey {
+        MotionKey(first: items.first?.id, count: items.count, busy: busy, error: error, hasMore: nextOffset != nil)
     }
 }
 

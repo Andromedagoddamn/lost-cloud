@@ -27,13 +27,17 @@ struct EqualizerScreen: View {
     }
 
     var body: some View {
-        Form {
+        ZStack {
             if page == .equalizer {
-                equalizerSection
+                Form { equalizerSection }
+                    .transition(.offset(x: -28).combined(with: .opacity))
             } else {
-                TransitionControl(player: player, showsHeader: false)
+                Form { TransitionControl(player: player, showsHeader: false) }
+                    .transition(.offset(x: 28).combined(with: .opacity))
             }
         }
+        .motion(value: page)
+        .background(Color(uiColor: .lostCloudCanvas), ignoresSafeAreaEdges: .all)
         .screenCanvas()
         .safeAreaInset(edge: .top, spacing: 0) {
             Picker("Звук", selection: $page) {
@@ -69,7 +73,7 @@ struct EqualizerScreen: View {
             Picker("Пресет", selection: Binding(
                 get: { settings.preset },
                 set: { preset in
-                    settings.select(preset)
+                    withMotion { settings.select(preset) }
                     persistAndApply()
                 }
             )) {
@@ -87,9 +91,10 @@ struct EqualizerScreen: View {
                     .disabled(!enabled)
                     .allowsHitTesting(enabled)
                     .opacity(enabled ? 1 : 0.55)
+                    .motion(value: enabled)
             }
             Button("Сбросить частоты") {
-                settings.select(.flat)
+                withMotion { settings.select(.flat) }
                 persistAndApply()
             }
             .disabled(!enabled || settings.gains.allSatisfy { $0 == 0 })
@@ -135,9 +140,14 @@ private func gainText(_ gain: Int) -> String {
 
 /// Horizontal tangents prevent overshoot between adjacent bands.
 private struct GainCurve: Shape {
-    let gains: [Int]
+    var animatableData: AnimatableVector
+
+    init(gains: [Int]) {
+        animatableData = AnimatableVector(values: gains.map(Double.init))
+    }
 
     func path(in rect: CGRect) -> Path {
+        let gains = animatableData.values
         guard gains.count >= 2 else { return Path() }
         let step = rect.width / CGFloat(gains.count - 1)
         func point(_ i: Int) -> CGPoint {
@@ -192,6 +202,7 @@ private struct EqualizerGraph: View {
                     let gain = gains[index]
                     VStack(spacing: 4) {
                         Text(gainText(gain) + " дБ").font(.footnote.weight(.medium).monospacedDigit())
+                            .rollingNumber()
                         Text(EqualizerSettings.frequencies[index]).font(.caption).foregroundColor(.secondary)
                     }
                     .lineLimit(1).minimumScaleFactor(0.7)
@@ -225,6 +236,7 @@ private struct BandHandle: View {
         Circle().fill(Color.white)
             .frame(width: dragging ? 30 : 25, height: dragging ? 30 : 25)
             .shadow(color: .black.opacity(0.17), radius: 3, y: 1)
+            .motion(AppMotion.press, value: dragging)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
             .highPriorityGesture(
@@ -240,7 +252,7 @@ private struct BandHandle: View {
                     }
             )
             .onChange(of: dragging) { active in if !active { origin = nil } }
-            .onTapGesture(count: 2) { change(0) }
+            .onTapGesture(count: 2) { withMotion { change(0) } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(frequency)
             .accessibilityValue("\(gain) дБ")
@@ -251,7 +263,7 @@ private struct BandHandle: View {
                 @unknown default: break
                 }
             }
-            .accessibilityAction(named: Text("Сбросить")) { change(0) }
+            .accessibilityAction(named: Text("Сбросить")) { withMotion { change(0) } }
     }
 }
 
@@ -260,30 +272,45 @@ private struct SoundPreviewBar: View {
     let library: LibraryStore
 
     var body: some View {
-        if let track = player.current {
-            let urls = ArtworkLoader.urls(for: track, library: library, player: player)
-            HStack(spacing: 10) {
-                DirectTrackArtwork(trackID: track.id, local: urls.local, remote: urls.remote, size: 44, corner: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title).font(.subheadline.weight(.semibold))
-                    Text(track.artist).font(.caption).foregroundColor(.secondary)
-                }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title2).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
-                Button { player.swipeToNeighbor(forward: true) } label: {
-                    Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Следующий трек")
-                .disabled(player.swipeNeighbor(forward: true) == nil)
+        ZStack {
+            if let track = player.current {
+                bar(track).transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 18).padding(.vertical, 10)
-            .background(.regularMaterial)
         }
+        .motion(value: player.current == nil)
+    }
+
+    private func bar(_ track: Track) -> some View {
+        let urls = ArtworkLoader.urls(for: track, library: library, player: player)
+        let canSkip = player.swipeNeighbor(forward: true) != nil
+        return HStack(spacing: 10) {
+            Crossfade(id: track.id, alignment: .leading) {
+                HStack(spacing: 10) {
+                    DirectTrackArtwork(trackID: track.id, local: urls.local, remote: urls.remote, size: 44, corner: 9)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title).font(.subheadline.weight(.semibold))
+                        Text(track.artist).font(.caption).foregroundColor(.secondary)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Button { player.toggle() } label: {
+                PlayPauseGlyph(playing: player.isPlaying)
+                    .frame(width: 22, height: 22)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
+            Button { player.swipeToNeighbor(forward: true) } label: {
+                Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Следующий трек")
+            .disabled(!canSkip)
+            .motion(value: canSkip)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .background(.regularMaterial)
     }
 }

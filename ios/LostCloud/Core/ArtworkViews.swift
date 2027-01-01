@@ -17,15 +17,27 @@ private struct ArtworkImage<Placeholder: View>: View {
     let placeholder: Placeholder
     @State private var displayed: (request: ArtworkRequest, image: UIImage)?
 
+    private var available: UIImage? {
+        if let displayed, displayed.request.sameSource(as: request) { return displayed.image }
+        return request.local.flatMap { ArtworkPipeline.cachedOrDiskThumbnail(for: $0, pixels: request.pixels) }
+            ?? request.remote.flatMap { ArtworkPipeline.cachedOrDiskThumbnail(for: $0, pixels: request.pixels) }
+    }
+
     var body: some View {
-        Group {
-            if let displayed, displayed.request.sameSource(as: request) {
-                Image(uiImage: displayed.image).resizable().scaledToFill()
-            } else if let image = request.local.flatMap({ ArtworkPipeline.cachedOrDiskThumbnail(for: $0, pixels: request.pixels) })
-                        ?? request.remote.flatMap({ ArtworkPipeline.cachedOrDiskThumbnail(for: $0, pixels: request.pixels) }) {
-                Image(uiImage: image).resizable().scaledToFill()
+        ZStack {
+            if let image = available {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .zIndex(1)
+                    .transition(.opacity)
             } else {
+                // Stays opaque underneath until the artwork has fully covered it.
                 placeholder
+                    .transition(.asymmetric(
+                        insertion: .identity,
+                        removal: .opacity.animation(.linear(duration: 0.05).delay(0.22))
+                    ))
             }
         }
         .task(id: request) {
@@ -45,6 +57,9 @@ private struct ArtworkImage<Placeholder: View>: View {
                 }
                 return
             }
+            // Loading fills the cache, so decide before it whether the placeholder is on screen.
+            let appears = displayed?.request.sameSource(as: request) != true && ![request.local, request.remote]
+                .contains { $0.flatMap { ArtworkPipeline.cachedBestAvailable(for: $0, pixels: request.pixels) } != nil }
             var image: UIImage?
             if let local = request.local {
                 image = await ArtworkPipeline.shared.image(for: local, pixels: request.pixels)
@@ -54,7 +69,11 @@ private struct ArtworkImage<Placeholder: View>: View {
             }
             guard !Task.isCancelled else { return }
             if let image {
-                displayed = (request, image)
+                if appears {
+                    withMotion(.easeOut(duration: 0.22)) { displayed = (request, image) }
+                } else {
+                    displayed = (request, image)
+                }
             } else if displayed?.request.sameSource(as: request) == false {
                 displayed = nil
             }

@@ -111,6 +111,31 @@ struct MiniNeighborCard: View {
     }
 }
 
+/// Title and artist of the track that is arriving or leaving, laid out like the current ones.
+struct NeighborCaption: View {
+    let track: Track
+    let titleSize: CGFloat
+    let artistSize: CGFloat
+    let lineLimit: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            PlayerMarqueeText(
+                text: track.title,
+                trackID: track.id,
+                font: .system(size: titleSize, weight: .bold),
+                active: false,
+                lineLimitWhenStatic: lineLimit
+            )
+            Text(track.artist)
+                .font(.system(size: artistSize, weight: .medium))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// Applies the full-screen horizontal fade mask strictly during active cover paging so
 /// open/close springs never incur an offscreen Metal mask render pass.
 struct OptionalCoverCurtainMask: ViewModifier {

@@ -33,11 +33,10 @@ private final class AccountAuthorization: NSObject, ObservableObject, ASWebAuthe
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive })?
             .windows.first(where: { $0.isKeyWindow }) else {
-            error = "Не удалось открыть окно авторизации."
+            withMotion { error = "Не удалось открыть окно авторизации." }
             return
         }
         window = active
-        error = nil
         let server = store.serverURL
         let auth = ASWebAuthenticationSession(
             url: store.url("/api/soundcloud/connect?ios=1"),
@@ -46,26 +45,27 @@ private final class AccountAuthorization: NSObject, ObservableObject, ASWebAuthe
             Task { @MainActor in
                 guard let self else { return }
                 self.session = nil
-                defer { self.busy = false }
+                defer { withMotion { self.busy = false } }
                 guard server == store.serverURL else { return }
                 if (problem as? ASWebAuthenticationSessionError)?.code == .canceledLogin
                     || url?.path == "/cancelled" { return }
                 guard url?.host == "soundcloud", url?.path == "/complete" else {
-                    self.error = "SoundCloud не подтвердил вход. Повторите попытку."
+                    withMotion { self.error = "SoundCloud не подтвердил вход. Повторите попытку." }
                     return
                 }
                 await store.refresh()
                 if server == store.serverURL && store.status?.soundcloudAuth != "connected" {
-                    self.error = "Не удалось подтвердить подключение на сервере."
+                    withMotion { self.error = "Не удалось подтвердить подключение на сервере." }
                 }
             }
         }
         auth.presentationContextProvider = self
         session = auth
-        busy = auth.start()
-        if !busy {
-            session = nil
-            error = "Не удалось запустить авторизацию SoundCloud."
+        let started = auth.start()
+        if !started { session = nil }
+        withMotion {
+            busy = started
+            error = started ? nil : "Не удалось запустить авторизацию SoundCloud."
         }
     }
 }
@@ -155,6 +155,10 @@ struct SoundCloudSettings: View {
         SoundCloudURL.profileSlug(from: profileURL) ?? ""
     }
 
+    private var displayName: String {
+        details?.name ?? (handle.isEmpty ? "Выбрать профиль" : handle)
+    }
+
     private var normalizedAddress: String? {
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
@@ -180,14 +184,18 @@ struct SoundCloudSettings: View {
                 HStack(spacing: 14) {
                     ArtistAvatar(url: details?.avatar, size: 52)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(details?.name ?? (handle.isEmpty ? "Выбрать профиль" : handle))
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                        Text(handle.isEmpty ? "Имя или ссылка" : "@" + handle)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
+                        Crossfade(id: displayName, alignment: .leading) {
+                            Text(displayName)
+                                .font(.headline)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                        }
+                        Crossfade(id: handle, alignment: .leading) {
+                            Text(handle.isEmpty ? "Имя или ссылка" : "@" + handle)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer()
                     Image(systemName: "pencil").foregroundColor(.secondary)
@@ -264,7 +272,7 @@ struct SoundCloudSettings: View {
             details = nil
             guard !profileURL.isEmpty else { return }
             let info: PublicProfile? = try? await store.request("/api/discovery/profile")
-            if !Task.isCancelled, info?.url == profileURL { details = info }
+            if !Task.isCancelled, info?.url == profileURL { withMotion { details = info } }
         }
     }
 
@@ -306,12 +314,14 @@ struct SoundCloudSettings: View {
 
     private func perform(_ path: String, profileURL: String? = nil) {
         guard !busy else { return }
-        busy = true
-        failure = nil
-        authorization.error = nil
+        withMotion {
+            busy = true
+            failure = nil
+            authorization.error = nil
+        }
         let server = store.serverURL
         Task {
-            defer { if server == store.serverURL { busy = false } }
+            defer { if server == store.serverURL { withMotion { busy = false } } }
             guard server == store.serverURL else { return }
             do {
                 let body = try profileURL.map { try JSONEncoder().encode(["profile_url": $0]) }
@@ -320,10 +330,10 @@ struct SoundCloudSettings: View {
                 editing = false
             } catch {
                 guard server == store.serverURL, !isCancellationError(error) else { return }
-                failure = localizedAPIError(error)
+                withMotion { failure = localizedAPIError(error) }
             }
             guard server == store.serverURL else { return }
-            if !(await store.refresh()), failure == nil { failure = store.errorMessage }
+            if !(await store.refresh()), failure == nil { withMotion { failure = store.errorMessage } }
         }
     }
 }

@@ -7,6 +7,27 @@ struct NativeQueue: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .inactive
     @State private var showHistory = false
+    @State private var rowsReveal = RowsReveal()
+
+    /// Changes that come from playback rather than from a tap in this screen.
+    /// Row edits animate in their actions, so dragging a row never animates twice.
+    private struct PlaybackKey: Equatable {
+        let currentID: String?
+        let failed: Bool
+        let manualEmpty: Bool
+        let sourceEmpty: Bool
+        let nextCycle: Bool
+    }
+
+    private var playbackKey: PlaybackKey {
+        PlaybackKey(
+            currentID: player.current?.id,
+            failed: player.phase == .failed,
+            manualEmpty: player.manualQueueEntries.isEmpty,
+            sourceEmpty: player.upcomingSourceEntries.isEmpty,
+            nextCycle: player.isShowingNextCycleInUpcoming
+        )
+    }
 
     private var hasEditableEntries: Bool {
         !player.manualQueueEntries.isEmpty || !player.upcomingSourceEntries.isEmpty
@@ -26,6 +47,7 @@ struct NativeQueue: View {
                     historySection
                 }
             }
+            .motion(value: playbackKey)
             .listStyle(.insetGrouped)
             .environment(\.editMode, $editMode)
             .screenCanvas()
@@ -120,7 +142,12 @@ struct NativeQueue: View {
         HStack(spacing: 10) {
             Button {
                 AppHaptics.lightImpact()
-                player.shuffle.toggle()
+                if player.upcomingSourceEntries.count > 200 {
+                    player.shuffle.toggle()
+                    rowsReveal.play()
+                } else {
+                    withMotion { player.shuffle.toggle() }
+                }
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 16, weight: .semibold))
@@ -130,6 +157,7 @@ struct NativeQueue: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(player.shuffle ? libraryAccent : Color.secondary.opacity(0.14))
                     )
+                    .motion(value: player.shuffle)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Перемешивание")
@@ -137,9 +165,11 @@ struct NativeQueue: View {
 
             Button {
                 AppHaptics.lightImpact()
-                player.repeatMode = player.repeatMode.next
+                withMotion { player.repeatMode = player.repeatMode.next }
             } label: {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                Crossfade(id: player.repeatMode == .one) {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                }
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(player.repeatMode == .off ? .primary : .white)
                     .frame(minWidth: 44, minHeight: 40)
@@ -157,7 +187,7 @@ struct NativeQueue: View {
             QueueSleepTimerMenu(
                 sleepTimer: player.sleepTimer,
                 hasCurrentTrack: player.current != nil,
-                onSelect: { player.setSleepTimer($0) }
+                onSelect: { option in withMotion { player.setSleepTimer(option) } }
             )
         }
         .padding(.vertical, 2)
@@ -179,15 +209,15 @@ struct NativeQueue: View {
                         total: entries.count,
                         moveUp: {
                             AppHaptics.lightImpact()
-                            player.moveManualQueue(fromOffsets: IndexSet(integer: index), toOffset: index - 1)
+                            withMotion { player.moveManualQueue(fromOffsets: IndexSet(integer: index), toOffset: index - 1) }
                         },
                         moveDown: {
                             AppHaptics.lightImpact()
-                            player.moveManualQueue(fromOffsets: IndexSet(integer: index), toOffset: index + 2)
+                            withMotion { player.moveManualQueue(fromOffsets: IndexSet(integer: index), toOffset: index + 2) }
                         },
                         remove: {
                             AppHaptics.lightImpact()
-                            player.removeManualQueue(entryID: entry.entryID)
+                            withMotion { player.removeManualQueue(entryID: entry.entryID) }
                         }
                     )
                 }
@@ -204,17 +234,20 @@ struct NativeQueue: View {
                 if !entries.isEmpty {
                     Text("\(entries.count)")
                         .monospacedDigit()
+                        .rollingNumber()
                         .foregroundColor(.secondary)
+                        .transition(.opacity)
                 }
                 Spacer()
                 if !entries.isEmpty {
                     Button("Очистить далее") {
                         AppHaptics.lightImpact()
-                        player.clearManualQueue()
+                        withMotion { player.clearManualQueue() }
                     }
                     .font(.footnote.weight(.semibold))
                     .foregroundColor(libraryAccent)
                     .accessibilityLabel("Очистить далее")
+                    .transition(.opacity)
                 }
             }
             .textCase(nil)
@@ -237,15 +270,15 @@ struct NativeQueue: View {
                         total: entries.count,
                         moveUp: {
                             AppHaptics.lightImpact()
-                            player.moveUpcomingSource(fromOffsets: IndexSet(integer: index), toOffset: index - 1)
+                            withMotion { player.moveUpcomingSource(fromOffsets: IndexSet(integer: index), toOffset: index - 1) }
                         },
                         moveDown: {
                             AppHaptics.lightImpact()
-                            player.moveUpcomingSource(fromOffsets: IndexSet(integer: index), toOffset: index + 2)
+                            withMotion { player.moveUpcomingSource(fromOffsets: IndexSet(integer: index), toOffset: index + 2) }
                         },
                         remove: {
                             AppHaptics.lightImpact()
-                            player.removeUpcomingSource(entryID: entry.entryID)
+                            withMotion { player.removeUpcomingSource(entryID: entry.entryID) }
                         }
                     )
                 }
@@ -264,12 +297,15 @@ struct NativeQueue: View {
                         .font(.caption)
                         .foregroundColor(libraryAccent)
                         .accessibilityLabel("Перемешивание включено")
+                        .transition(.glyph)
                 }
                 Spacer()
                 if !entries.isEmpty {
                     Text("\(entries.count)")
                         .monospacedDigit()
+                        .rollingNumber()
                         .foregroundColor(.secondary)
+                        .transition(.opacity)
                 }
             }
             .textCase(nil)
@@ -286,7 +322,7 @@ struct NativeQueue: View {
         let total = player.historyEntries.count
         let recentFirst = Array(player.historyEntries.enumerated().reversed())
         return Section {
-            DisclosureGroup("История (\(total))", isExpanded: $showHistory) {
+            DisclosureGroup(isExpanded: $showHistory) {
                 ForEach(recentFirst, id: \.offset) { _, entry in
                     QueueTrackRowContent(
                         track: entry.item,
@@ -298,6 +334,8 @@ struct NativeQueue: View {
                     .accessibilityLabel("\(entry.item.title), \(entry.item.artist)")
                     .accessibilityValue("Уже воспроизведено")
                 }
+            } label: {
+                Text("История (\(total))").monospacedDigit().rollingNumber()
             }
         }
     }
@@ -326,6 +364,7 @@ struct NativeQueue: View {
             )
         }
         .buttonStyle(.plain)
+        .modifier(RowsRevealEffect(reveal: rowsReveal))
         .contextMenu {
             Button {
                 AppHaptics.lightImpact()
@@ -454,10 +493,12 @@ private struct QueueSleepTimerMenu: View {
             HStack(spacing: 6) {
                 Image(systemName: sleepTimer.isActive ? "moon.fill" : "moon")
                     .font(.system(size: 14, weight: .semibold))
-                Text(sleepTimer.label ?? "Таймер сна")
-                    .font(.subheadline.weight(.medium))
-                    .monospacedDigit()
-                    .lineLimit(1)
+                Crossfade(id: sleepTimer.isActive) {
+                    Text(sleepTimer.label ?? "Таймер сна")
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
             }
             .foregroundColor(sleepTimer.isActive ? .white : .primary)
             .padding(.horizontal, 12)
@@ -466,6 +507,7 @@ private struct QueueSleepTimerMenu: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(sleepTimer.isActive ? libraryAccent : Color.secondary.opacity(0.14))
             )
+            .motion(value: sleepTimer.isActive)
         }
         .accessibilityLabel("Таймер сна")
         .accessibilityValue(sleepTimer.label ?? "Выключен")
@@ -480,6 +522,23 @@ private struct CurrentQueueRow: View {
     let artwork: (local: URL?, remote: URL?)
 
     var body: some View {
+        HStack(spacing: 12) {
+            Crossfade(id: track.id, alignment: .leading) {
+                trackSummary.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ZStack { statusGlyph }
+                .motion(value: GlyphKey(phase: phase, spinner: showsLoadingIndicator))
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private struct GlyphKey: Equatable {
+        let phase: PlaybackPhase
+        let spinner: Bool
+    }
+
+    private var trackSummary: some View {
         HStack(spacing: 12) {
             DirectTrackArtwork(
                 trackID: track.id,
@@ -507,13 +566,7 @@ private struct CurrentQueueRow: View {
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             }
-
-            Spacer(minLength: 6)
-
-            statusGlyph
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -523,6 +576,7 @@ private struct CurrentQueueRow: View {
             if showsLoadingIndicator {
                 ProgressView()
                     .frame(width: 24, height: 24)
+                    .transition(.glyph)
             } else {
                 Color.clear
                     .frame(width: 24, height: 24)
@@ -532,21 +586,25 @@ private struct CurrentQueueRow: View {
                 .font(.body.weight(.semibold))
                 .foregroundColor(libraryAccent)
                 .frame(width: 24, height: 24)
+                .transition(.glyph)
         case .paused:
             Image(systemName: "pause.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.secondary)
                 .frame(width: 24, height: 24)
+                .transition(.glyph)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.body)
                 .foregroundColor(.red)
                 .frame(width: 24, height: 24)
+                .transition(.glyph)
         case .idle:
             if let duration = track.duration, duration > 0 {
                 Text(timeString(duration))
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.secondary)
+                    .transition(.opacity)
             }
         }
     }

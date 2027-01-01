@@ -143,7 +143,8 @@ final class StatisticsStore: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var loadedKey: StatisticsCacheKey?
     @Published private(set) var loadedAllKey: StatisticsCacheKey?
-    @Published private(set) var additions: [ListeningDay] = []
+    /// `nil` until the first calculation finishes, so that "nothing yet" is never shown as "nothing at all".
+    @Published private(set) var additions: [ListeningDay]?
 
     private var quickMemory: [StatisticsCacheKey: ListeningStatisticsResponse] = [:]
     private var activeRequestID = UUID()
@@ -177,7 +178,7 @@ final class StatisticsStore: ObservableObject {
         error = nil
         loadedAllKey = nil
         allStatistics = nil
-        additions = []
+        additions = nil
     }
 
     /// Hydrates cached data immediately and revalidates in the background when needed.
@@ -236,9 +237,9 @@ final class StatisticsStore: ObservableObject {
 
         let shouldRevalidate = !hadCached || key.selection.needsBackgroundRevalidation(timeZoneID: key.timeZoneID)
         if shouldRevalidate {
-            await listening.flush()
-            guard !Task.isCancelled else { return switchedData }
-            let fetched = await fetch(key: key, library: library, showBlockingError: !hadCached)
+            let fetched = await flushAndFetch(
+                key: key, library: library, listening: listening, showBlockingError: !hadCached
+            )
             if fetched { switchedData = true }
         } else if needsLegacyAllCompanion(for: key, companionAllKey: companionAllKey) {
             await fetchAllCompanion(for: companionAllKey, library: library)
@@ -251,9 +252,7 @@ final class StatisticsStore: ObservableObject {
         library: LibraryStore,
         listening: ListeningTracker
     ) async -> Bool {
-        await listening.flush()
-        guard !Task.isCancelled else { return false }
-        return await fetch(key: key, library: library, showBlockingError: true)
+        await flushAndFetch(key: key, library: library, listening: listening, showBlockingError: true)
     }
 
     func computeAdditionsIfNeeded(tracks: [Track], serverURL: URL, catalogRevision: UInt64) {
@@ -278,6 +277,25 @@ final class StatisticsStore: ObservableObject {
         guard key.selection != .rolling(.all) else { return false }
         if statistics?.firstEventDate != nil { return false }
         return effectiveAllStatistics(for: key, allKey: companionAllKey) == nil
+    }
+
+    /// Sending the queued listens can take a while, so the indicator covers that wait as well.
+    private func flushAndFetch(
+        key: StatisticsCacheKey,
+        library: LibraryStore,
+        listening: ListeningTracker,
+        showBlockingError: Bool
+    ) async -> Bool {
+        let requestID = UUID()
+        activeRequestID = requestID
+        loading = true
+        await listening.flush()
+        guard activeRequestID == requestID else { return false }
+        guard !Task.isCancelled else {
+            loading = false
+            return false
+        }
+        return await fetch(key: key, library: library, showBlockingError: showBlockingError)
     }
 
     private func fetch(

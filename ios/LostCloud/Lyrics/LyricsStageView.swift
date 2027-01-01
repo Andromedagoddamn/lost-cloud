@@ -189,6 +189,8 @@ struct LyricsStageView: View {
                             .foregroundStyle(.white.opacity(0.30))
                             .padding(.top, 28)
                     }
+                    // Same spring as the scroll below, so the gap opens while the list moves.
+                    .motion(.spring(response: 0.56, dampingFraction: 0.88), value: interludeBeforeIndex)
                     .frame(maxWidth: 640, alignment: .leading)
                     .padding(.horizontal, isRegularWidth ? 44 : 28)
                     .padding(.top, topInset)
@@ -344,6 +346,8 @@ private struct LyricRowView: View, Equatable {
         .blur(radius: blurRadius)
         .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.86), value: isFocused)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: following)
+        // Lines that are not gaining or losing focus only shift their brightness and blur.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: distanceFromReference)
         .contentShape(Rectangle())
     }
 }

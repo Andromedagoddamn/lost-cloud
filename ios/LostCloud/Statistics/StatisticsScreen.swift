@@ -1,17 +1,5 @@
 import SwiftUI
 
-private struct StatisticsNumericTransition: ViewModifier {
-    let reduceMotion: Bool
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 16.0, *), !reduceMotion {
-            content.contentTransition(.numericText())
-        } else {
-            content
-        }
-    }
-}
-
 @MainActor
 struct StatisticsScreen: View {
     @EnvironmentObject private var listening: ListeningTracker
@@ -76,6 +64,20 @@ struct StatisticsScreen: View {
         return availableMonths.first ?? CivilDate.today(in: TimeZone(identifier: timeZoneID) ?? .current).yearMonth
     }
 
+    private enum ListeningPhase: Equatable {
+        case undecided, loading, failed, unsupported, empty, results
+    }
+
+    private var listeningPhase: ListeningPhase {
+        guard let statistics = statsStore.statistics else {
+            if statsStore.loading { return .loading }
+            return statsStore.error == nil ? .undecided : .failed
+        }
+        // Judged by the period the answer belongs to: the previous one stays on screen until the new one arrives.
+        if let key = statsStore.loadedKey, !statistics.matches(key.selection) { return .unsupported }
+        return statistics.totals.count == 0 && statistics.totals.seconds == 0 ? .empty : .results
+    }
+
     private var additionsTrigger: String {
         showAdditions ? "\(store.serverURL.absoluteString)|\(store.catalogRevision)" : ""
     }
@@ -84,11 +86,17 @@ struct StatisticsScreen: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
                 tabSwitcher
-                if showAdditions {
-                    additionsContent
-                } else {
-                    listeningContent
+                ZStack(alignment: .topLeading) {
+                    if showAdditions {
+                        additionsContent
+                            .transition(.offset(x: 28).combined(with: .opacity))
+                    } else {
+                        listeningContent
+                            .transition(.offset(x: -28).combined(with: .opacity))
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .motion(value: showAdditions)
             }
             .padding(.horizontal, 20)
             .padding(.top, 10)
@@ -129,9 +137,11 @@ struct StatisticsScreen: View {
             }
         }
         .onChange(of: selection) { _ in
-            selectedHour = nil
-            showAllTopTracks = false
-            showAllTopArtists = false
+            withMotion {
+                selectedHour = nil
+                showAllTopTracks = false
+                showAllTopArtists = false
+            }
         }
         .refreshable { await refreshVisibleTab() }
         .toolbar {
@@ -242,7 +252,7 @@ struct StatisticsScreen: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Text(selection.displaySubtitle)
+                Crossfade(id: selection, alignment: .leading) { Text(selection.displaySubtitle) }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
                     .opacity(0.75)
@@ -275,32 +285,61 @@ struct StatisticsScreen: View {
 
     // MARK: - Listening Content
 
-    @ViewBuilder
     private var listeningContent: some View {
-        if statsStore.loading && statsStore.statistics == nil {
-            VStack(alignment: .leading, spacing: 18) {
-                periodControlsRow
-                HStack {
-                    Spacer()
-                    ProgressView("Загружаем статистику…")
-                        .font(.subheadline)
-                        .foregroundColor(palette.secondaryText)
-                    Spacer()
+        ZStack(alignment: .topLeading) {
+            switch listeningPhase {
+            case .undecided:
+                Color.clear.frame(height: 1)
+            case .loading:
+                loadingContent.transition(.opacity)
+            case .failed:
+                failedContent.transition(.opacity)
+            case .unsupported:
+                withRefreshError { unsupportedContent }.transition(.opacity)
+            case .empty:
+                withRefreshError { emptyContent }.transition(.opacity)
+            case .results:
+                if let statistics = statsStore.statistics {
+                    withRefreshError { resultsContent(statistics) }
+                        .motion(value: statistics)
+                        .transition(.opacity)
                 }
-                .padding(.vertical, 48)
             }
-        } else if let error = statsStore.error, statsStore.statistics == nil {
-            VStack(alignment: .leading, spacing: 14) {
-                periodControlsRow
-                Text(error)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .motion(value: listeningPhase)
+    }
+
+    private var loadingContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            periodControlsRow
+            HStack {
+                Spacer()
+                ProgressView("Загружаем статистику…")
                     .font(.subheadline)
-                    .foregroundColor(.red)
-                Button("Повторить") {
-                    Task { await retryCurrent() }
-                }
-                .font(.subheadline.weight(.medium))
+                    .foregroundColor(palette.secondaryText)
+                Spacer()
             }
-        } else if let statistics = statsStore.statistics {
+            .padding(.vertical, 48)
+        }
+    }
+
+    private var failedContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            periodControlsRow
+            Text(statsStore.error ?? "")
+                .font(.subheadline)
+                .foregroundColor(.red)
+            Button("Повторить") {
+                Task { await retryCurrent() }
+            }
+            .font(.subheadline.weight(.medium))
+        }
+    }
+
+    /// Statistics that are still readable keep their place under the error of the last refresh.
+    private func withRefreshError<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
             if let error = statsStore.error {
                 HStack(alignment: .top, spacing: 10) {
                     Text(error)
@@ -317,140 +356,166 @@ struct StatisticsScreen: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.red.opacity(palette.dark ? 0.14 : 0.08))
                 )
+                .transition(.opacity)
             }
+            content()
+        }
+        .motion(value: statsStore.error)
+    }
 
-            if !statistics.matches(selection) {
-                VStack(alignment: .leading, spacing: 10) {
-                    periodControlsRow
-                    Text("Этот сервер не поддерживает запрос по календарному месяцу. Обновите сервер или выберите период в днях.")
-                        .font(.subheadline)
-                        .foregroundColor(palette.secondaryText)
-                    Button("Вернуться к «Всё время»") {
-                        selection = .rolling(.all)
-                    }
-                    .font(.subheadline.weight(.medium))
-                }
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(palette.cardBackground)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(palette.cardBorder, lineWidth: 1)
-                )
-            } else if statistics.totals.count == 0 && statistics.totals.seconds == 0 {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("0 с")
-                        .font(.system(size: 44, weight: .bold))
-                        .tracking(-1.4)
-                        .monospacedDigit()
-                        .foregroundColor(palette.primaryText)
-                    periodControlsRow
-                    Text(
-                        selection.monthString != nil
-                            ? "В выбранном месяце нет записей прослушиваний."
-                            : "Здесь появятся треки, которые ты послушаешь в LostCloud."
-                    )
-                    .font(.subheadline)
-                    .foregroundColor(palette.secondaryText)
-                    .padding(.top, 8)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(StatisticsFormatting.compactDuration(statistics.totals.seconds))
-                        .font(.system(size: 44, weight: .bold))
-                        .tracking(-1.4)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .foregroundColor(palette.primaryText)
-                        .modifier(StatisticsNumericTransition(reduceMotion: reduceMotion))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: statistics.totals.seconds)
-                    periodControlsRow
-                    HStack(spacing: 8) {
-                        Text(StatisticsFormatting.intervalsCount(statistics.totals.count))
-                        Text("·")
-                        Text(statistics.resolvedTimeZoneID)
-                    }
-                    .font(.caption)
-                    .foregroundColor(palette.secondaryText)
-                }
-
-                if !statistics.daily.isEmpty {
-                    let listeningResetToken = "\(currentKey.storageString)|\(statistics.daily.count)|\(statistics.daily.last?.date ?? "")|\(listeningChartResetNonce)"
-                    StatisticsAreaChart(
-                        days: statistics.daily,
-                        resetToken: listeningResetToken,
-                        additions: false,
-                        height: 230
-                    )
-                }
-
-                if !statistics.topTracks.isEmpty {
-                    StatisticsTopTracksSection(
-                        items: statistics.topTracks,
-                        showAll: $showAllTopTracks,
-                        store: store,
-                        player: player,
-                        rowState: player.rowState,
-                        offlineTracksByID: offlineTracksByID,
-                        isOnline: network.isOnline
-                    )
-                }
-
-                if let topArtists = statistics.topArtists,
-                   !topArtists.isEmpty || (statistics.unmatchedArtists?.seconds ?? 0) > 0 {
-                    StatisticsTopArtistsSection(
-                        artists: topArtists,
-                        unmatched: statistics.unmatchedArtists,
-                        showAll: $showAllTopArtists,
-                        store: store,
-                        onOpenArtist: { track in artistSheetTrack = track }
-                    )
-                }
-
-                if let hourly = statistics.hourly, hourly.contains(where: { $0.seconds > 0 }) {
-                    StatisticsHourlySection(
-                        hourly: hourly,
-                        timezoneLabel: statistics.resolvedTimeZoneID,
-                        selectedHour: $selectedHour
-                    )
-                }
+    private var unsupportedContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            periodControlsRow
+            Text("Этот сервер не поддерживает запрос по календарному месяцу. Обновите сервер или выберите период в днях.")
+                .font(.subheadline)
+                .foregroundColor(palette.secondaryText)
+            Button("Вернуться к «Всё время»") {
+                selection = .rolling(.all)
             }
+            .font(.subheadline.weight(.medium))
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(palette.cardBorder, lineWidth: 1)
+        )
+    }
+
+    private var emptyContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("0 с")
+                .font(.system(size: 44, weight: .bold))
+                .tracking(-1.4)
+                .monospacedDigit()
+                .foregroundColor(palette.primaryText)
+            periodControlsRow
+            Text(
+                statsStore.loadedKey?.selection.monthString != nil
+                    ? "В выбранном месяце нет записей прослушиваний."
+                    : "Здесь появятся треки, которые ты послушаешь в LostCloud."
+            )
+            .font(.subheadline)
+            .foregroundColor(palette.secondaryText)
+            .padding(.top, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func resultsContent(_ statistics: ListeningStatisticsResponse) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(StatisticsFormatting.compactDuration(statistics.totals.seconds))
+                .font(.system(size: 44, weight: .bold))
+                .tracking(-1.4)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundColor(palette.primaryText)
+                .rollingNumber()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: statistics.totals.seconds)
+            periodControlsRow
+            HStack(spacing: 8) {
+                Text(StatisticsFormatting.intervalsCount(statistics.totals.count)).rollingNumber()
+                Text("·")
+                Text(statistics.resolvedTimeZoneID)
+            }
+            .font(.caption)
+            .foregroundColor(palette.secondaryText)
+        }
+
+        if !statistics.daily.isEmpty {
+            let listeningResetToken = "\(currentKey.storageString)|\(statistics.daily.count)|\(statistics.daily.last?.date ?? "")|\(listeningChartResetNonce)"
+            StatisticsAreaChart(
+                days: statistics.daily,
+                resetToken: listeningResetToken,
+                additions: false,
+                height: 230
+            )
+        }
+
+        if !statistics.topTracks.isEmpty {
+            StatisticsTopTracksSection(
+                items: statistics.topTracks,
+                showAll: $showAllTopTracks,
+                store: store,
+                player: player,
+                rowState: player.rowState,
+                offlineTracksByID: offlineTracksByID,
+                isOnline: network.isOnline
+            )
+        }
+
+        if let topArtists = statistics.topArtists,
+           !topArtists.isEmpty || (statistics.unmatchedArtists?.seconds ?? 0) > 0 {
+            StatisticsTopArtistsSection(
+                artists: topArtists,
+                unmatched: statistics.unmatchedArtists,
+                showAll: $showAllTopArtists,
+                store: store,
+                onOpenArtist: { track in artistSheetTrack = track }
+            )
+        }
+
+        if let hourly = statistics.hourly, hourly.contains(where: { $0.seconds > 0 }) {
+            StatisticsHourlySection(
+                hourly: hourly,
+                timezoneLabel: statistics.resolvedTimeZoneID,
+                selectedHour: $selectedHour
+            )
         }
     }
 
     // MARK: - Additions Content
 
-    @ViewBuilder
     private var additionsContent: some View {
-        if statsStore.additions.isEmpty {
-            Text("Пока нет треков с датой добавления.")
-                .font(.subheadline)
-                .foregroundColor(palette.secondaryText)
-                .padding(.top, 8)
-        } else {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("За всё время")
+        ZStack(alignment: .topLeading) {
+            if let days = statsStore.additions {
+                if days.isEmpty {
+                    Text("Пока нет треков с датой добавления.")
                         .font(.subheadline)
                         .foregroundColor(palette.secondaryText)
-                    Spacer()
-                    if !store.tracks.isEmpty {
-                        Text(StatisticsFormatting.tracksCount(store.tracks.count))
-                            .font(.footnote.monospacedDigit())
-                            .foregroundColor(palette.secondaryText.opacity(0.8))
-                    }
+                        .padding(.top, 8)
+                        .transition(.opacity)
+                } else {
+                    additionsChart(days).transition(.opacity)
                 }
-                let additionsResetToken = "\(store.serverURL.absoluteString)|\(store.catalogRevision)|\(statsStore.additions.count)|\(statsStore.additions.last?.date ?? "")"
-                StatisticsAreaChart(
-                    days: statsStore.additions,
-                    resetToken: additionsResetToken,
-                    additions: true,
-                    height: 310
-                )
+            } else {
+                ProgressView("Считаем добавления…")
+                    .font(.subheadline)
+                    .foregroundColor(palette.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                    .transition(.opacity)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .motion(value: statsStore.additions)
+    }
+
+    private func additionsChart(_ days: [ListeningDay]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("За всё время")
+                    .font(.subheadline)
+                    .foregroundColor(palette.secondaryText)
+                Spacer()
+                if !store.tracks.isEmpty {
+                    Text(StatisticsFormatting.tracksCount(store.tracks.count))
+                        .rollingNumber()
+                        .font(.footnote.monospacedDigit())
+                        .foregroundColor(palette.secondaryText.opacity(0.8))
+                }
+            }
+            let additionsResetToken = "\(store.serverURL.absoluteString)|\(store.catalogRevision)|\(days.count)|\(days.last?.date ?? "")"
+            StatisticsAreaChart(
+                days: days,
+                resetToken: additionsResetToken,
+                additions: true,
+                height: 310
+            )
         }
     }
 

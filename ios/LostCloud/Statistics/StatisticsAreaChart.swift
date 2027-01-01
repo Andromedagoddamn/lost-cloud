@@ -26,6 +26,9 @@ struct StatisticsAreaChart: View {
         self._selectedIndex = State(initialValue: max(0, days.count - 1))
     }
 
+    /// Short enough to stay under the finger, long enough to hide the steps between days.
+    private static let glide = Animation.easeOut(duration: 0.12)
+
     private var palette: StatisticsPalette { StatisticsPalette(scheme: scheme) }
     private var safeIndex: Int { min(max(0, selectedIndex), max(0, days.count - 1)) }
 
@@ -43,21 +46,20 @@ struct StatisticsAreaChart: View {
                         let selectedX = xPosition(for: safeIndex, width: size.width)
                         let maxTooltipWidth = max(124, size.width - 16)
                         let effectiveTooltipWidth = min(maxTooltipWidth, max(124, measuredTooltipWidth))
-                        let preferredRight = selectedX + 10
-                        let tooltipX = preferredRight + effectiveTooltipWidth <= size.width
-                            ? preferredRight
-                            : max(0, selectedX - 10 - effectiveTooltipWidth)
+                        let flipped = selectedX + 10 + effectiveTooltipWidth > size.width
+                        let tooltipX = flipped ? max(0, selectedX - 10 - effectiveTooltipWidth) : selectedX + 10
 
                         ZStack(alignment: .topLeading) {
                             StatisticsChartPlot(days: days, size: size, palette: palette)
                                 .equatable()
 
                             if inspecting {
-                                Path { path in
-                                    path.move(to: CGPoint(x: selectedX, y: 0))
-                                    path.addLine(to: CGPoint(x: selectedX, y: size.height))
-                                }
-                                .stroke(palette.crosshairColor, lineWidth: 1)
+                                Rectangle()
+                                    .fill(palette.crosshairColor)
+                                    .frame(width: 1, height: size.height)
+                                    .offset(x: selectedX - 0.5)
+                                    .motion(Self.glide, value: safeIndex)
+                                    .transition(.opacity)
 
                                 tooltipView(for: selected, maxWidth: maxTooltipWidth)
                                     .background(
@@ -68,8 +70,13 @@ struct StatisticsAreaChart: View {
                                             )
                                         }
                                     )
-                                    .offset(x: tooltipX, y: 8)
+                                    .transaction { $0.animation = nil }
+                                    .offset(x: tooltipX - selectedX, y: 8)
+                                    .motion(value: flipped)
+                                    .offset(x: selectedX)
+                                    .motion(Self.glide, value: safeIndex)
                                     .allowsHitTesting(false)
+                                    .transition(.opacity)
                             }
 
                             ChartScrubOverlay(
@@ -77,7 +84,7 @@ struct StatisticsAreaChart: View {
                                 inspecting: inspecting
                             ) { index in
                                 selectedIndex = index
-                                if !inspecting { inspecting = true }
+                                if !inspecting { withMotion(AppMotion.fade) { inspecting = true } }
                             }
                         }
                         .onPreferenceChange(TooltipWidthPreferenceKey.self) { width in
@@ -89,7 +96,7 @@ struct StatisticsAreaChart: View {
                     .accessibilityLabel(additions ? "График добавлений" : "График прослушиваний")
                     .accessibilityValue(description)
                     .accessibilityAdjustableAction { direction in
-                        inspecting = true
+                        withMotion(AppMotion.fade) { inspecting = true }
                         switch direction {
                         case .increment:
                             selectedIndex = min(days.count - 1, safeIndex + 1)
@@ -101,16 +108,17 @@ struct StatisticsAreaChart: View {
                     }
 
                     HStack {
-                        Text(StatisticsFormatting.dayShort(days[0].date))
+                        dateLabel(days[0].date, alignment: .leading)
                         Spacer()
-                        Text(StatisticsFormatting.dayShort(days[days.count - 1].date))
+                        dateLabel(days[days.count - 1].date, alignment: .trailing)
                     }
                     .font(.caption)
                     .foregroundColor(palette.secondaryText)
                     .padding(.horizontal, 14)
 
                     if !additions {
-                        Text(description)
+                        // Follows the finger at once, but fades when the period itself changes.
+                        Crossfade(id: inspecting ? "" : description, alignment: .leading) { Text(description) }
                             .font(.subheadline)
                             .foregroundColor(palette.secondaryText)
                             .monospacedDigit()
@@ -119,9 +127,13 @@ struct StatisticsAreaChart: View {
             }
         }
         .onChange(of: resetToken) { _ in
+            withMotion(AppMotion.fade) { inspecting = false }
             selectedIndex = max(0, days.count - 1)
-            inspecting = false
         }
+    }
+
+    private func dateLabel(_ date: String, alignment: Alignment) -> some View {
+        Crossfade(id: date, alignment: alignment) { Text(StatisticsFormatting.dayShort(date)) }
     }
 
     private func tooltipView(for day: ListeningDay, maxWidth: CGFloat) -> some View {
@@ -183,7 +195,7 @@ private struct StatisticsChartPlot: View, Equatable {
     }
 
     var body: some View {
-        let points = Self.graphPoints(days: days, in: size)
+        let heights = AnimatableVector(values: Self.relativeHeights(of: days))
 
         ZStack(alignment: .topLeading) {
             Path { path in
@@ -198,53 +210,51 @@ private struct StatisticsChartPlot: View, Equatable {
             }
             .stroke(palette.gridColor, lineWidth: 1)
 
-            Path { path in
-                guard let first = points.first, let last = points.last else { return }
-                path.move(to: CGPoint(x: first.x, y: size.height))
-                for point in points { path.addLine(to: point) }
-                path.addLine(to: CGPoint(x: last.x, y: size.height))
-                path.closeSubpath()
-            }
-            .fill(palette.areaFill)
+            ChartOutline(animatableData: heights, filled: true)
+                .fill(palette.areaFill)
 
-            Path { path in
-                guard let first = points.first else { return }
-                path.move(to: first)
-                for point in points.dropFirst() { path.addLine(to: point) }
-            }
-            .stroke(palette.strokeColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            ChartOutline(animatableData: heights, filled: false)
+                .stroke(palette.strokeColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         }
     }
 
-    private static func graphPoints(days: [ListeningDay], in size: CGSize) -> [CGPoint] {
-        guard !days.isEmpty, size.width > 0, size.height > 0 else { return [] }
-        let peak = max(1, days.map(\.seconds).max() ?? 0)
-        let topInset: CGFloat = 1
-        let plotHeight = max(1, size.height - 2)
-        let maximum = CGFloat(peak)
-
-        if days.count == 1 {
-            let y = topInset + plotHeight * (1 - CGFloat(max(0, days[0].seconds)) / maximum)
-            return [CGPoint(x: 0, y: y), CGPoint(x: size.width, y: y)]
-        }
-        if days.count <= 500 {
-            return days.indices.map { i in
-                CGPoint(
-                    x: size.width * CGFloat(i) / CGFloat(days.count - 1),
-                    y: topInset + plotHeight * (1 - CGFloat(max(0, days[i].seconds)) / maximum)
-                )
-            }
-        }
+    /// Heights from 0 to 1 relative to the busiest day, at most one value per pixel or so.
+    private static func relativeHeights(of days: [ListeningDay]) -> [Double] {
+        let peak = Double(max(1, days.map(\.seconds).max() ?? 0))
+        let heights = days.map { Double(max(0, $0.seconds)) / peak }
+        if heights.count == 1 { return [heights[0], heights[0]] }
+        guard heights.count > 500 else { return heights }
         let buckets = 400
         return (0..<buckets).map { bucket in
-            let start = bucket * days.count / buckets
-            let end = (bucket + 1) * days.count / buckets
-            let seconds = days[start..<end].map(\.seconds).max() ?? 0
-            return CGPoint(
-                x: size.width * CGFloat(bucket) / CGFloat(buckets - 1),
-                y: topInset + plotHeight * (1 - CGFloat(max(0, seconds)) / maximum)
+            heights[bucket * heights.count / buckets..<(bucket + 1) * heights.count / buckets].max() ?? 0
+        }
+    }
+}
+
+/// The chart line, or the area under it. Animates from one set of days to another.
+private struct ChartOutline: Shape {
+    var animatableData: AnimatableVector
+    let filled: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let heights = animatableData.values
+        guard heights.count > 1, rect.width > 0, rect.height > 0 else { return Path() }
+        let plotHeight = max(1, rect.height - 2)
+        let step = rect.width / CGFloat(heights.count - 1)
+        let points = heights.indices.map { index in
+            CGPoint(
+                x: rect.minX + step * CGFloat(index),
+                y: rect.minY + 1 + plotHeight * (1 - CGFloat(heights[index]))
             )
         }
+        var path = Path()
+        path.addLines(points)
+        if filled {
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.closeSubpath()
+        }
+        return path
     }
 }
 

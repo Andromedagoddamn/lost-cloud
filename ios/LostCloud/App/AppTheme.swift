@@ -39,11 +39,21 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 
     @MainActor
-    static func applyToWindows(_ appearance: AppAppearance) {
+    static func applyToWindows(_ appearance: AppAppearance, animated: Bool = false) {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for window in windowScene.windows {
+                // The last rendered frame still has the old colours, so it can dissolve over the new ones.
+                let previous = animated && !window.isHidden ? window.snapshotView(afterScreenUpdates: false) : nil
                 apply(appearance, to: window)
+                guard let previous else { continue }
+                previous.isUserInteractionEnabled = false
+                window.addSubview(previous)
+                UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                    previous.alpha = 0
+                } completion: { _ in
+                    previous.removeFromSuperview()
+                }
             }
         }
     }

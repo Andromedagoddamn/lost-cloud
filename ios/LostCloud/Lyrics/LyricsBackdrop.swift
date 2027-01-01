@@ -103,6 +103,7 @@ struct LyricsBackdrop: View {
                     .scaleEffect(drift ? 1.12 : 1.02)
                     .rotationEffect(.degrees(drift ? 9 : -5))
                     .offset(x: drift ? 22 : -18, y: drift ? -24 : 18)
+                    .transition(.opacity)
                 }
 
                 // Scrim guarantees effortless legibility even on pure-white album artwork.
@@ -148,8 +149,10 @@ struct LyricsBackdrop: View {
                 LyricsBackdropBlur.render(source, cacheKey: key)
             }.value
             guard !Task.isCancelled, let blurred else { return }
-            loadedImage = blurred
-            loadedTrackID = trackID
+            withMotion(.easeInOut(duration: 0.55)) {
+                loadedImage = blurred
+                loadedTrackID = trackID
+            }
         }
     }
 
