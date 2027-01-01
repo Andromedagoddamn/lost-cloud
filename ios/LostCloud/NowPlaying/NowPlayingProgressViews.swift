@@ -5,6 +5,7 @@ struct MiniPlayerProgressLine: View {
     let trackID: String
     @ObservedObject var clock: PlaybackClock
     var isVisible: Bool = true
+    @AppStorage(AppAccent.key) private var accentRGB = AppAccent.initial
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 10, paused: !player.isPlaying || !isVisible)) { _ in
@@ -16,7 +17,7 @@ struct MiniPlayerProgressLine: View {
                     ZStack(alignment: .leading) {
                         Rectangle().fill(Color.primary.opacity(0.10))
                         Rectangle()
-                            .fill(libraryAccent)
+                            .fill(AppAccent.color(accentRGB))
                             .frame(width: proxy.size.width * CGFloat(fraction))
                     }
                 }
@@ -33,6 +34,7 @@ struct NowPlayingProgress: View {
     let trackID: String
     @ObservedObject var clock: PlaybackClock
     var isVisible: Bool = true
+    @AppStorage(AppAccent.key) private var accentRGB = AppAccent.initial
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing = false
     @State private var sliderValue: Double = 0
@@ -111,7 +113,7 @@ struct NowPlayingProgress: View {
                     }
                 )
                 .disabled(duration <= 0)
-                .tint(libraryAccent)
+                .tint(AppAccent.color(accentRGB))
                 .accessibilityLabel("Позиция воспроизведения")
                 .accessibilityValue("\(timeString(Double(elapsedWholeSeconds))) из \(timeString(duration))")
 
